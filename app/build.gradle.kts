@@ -29,6 +29,12 @@ android {
         warningsAsErrors = true
         // x86_64 was removed on purpose (see ndk.abiFilters); ChromeOS is not supported.
         disable += "ChromeOsAbiSupport"
+        // These checks query the network for newer versions. They are not code defects, and
+        // letting them fail a release means an unrelated library publishing overnight can
+        // block a build that is otherwise ready.
+        disable += "AndroidGradlePluginVersion"
+        disable += "GradleDependency"
+        disable += "NewerVersionAvailable"
     }
 
     defaultConfig {
