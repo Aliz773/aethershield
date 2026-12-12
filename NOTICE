@@ -1,0 +1,49 @@
+AetherShield
+============
+
+AetherShield is an independent Android front-end for the Aether core.
+
+License
+-------
+
+The application code is licensed under the GNU Affero General Public License, version 3
+(AGPL-3.0). The full text is in LICENSE. Because AetherShield embeds and runs Aether, the
+AGPL applies to the combined work; the complete corresponding source is published at:
+
+  https://github.com/Aliz773/aethershield
+
+Every release note points at the exact commit used to build its APKs.
+
+Third-party components
+----------------------
+
+| Component | Version | License | Source |
+|---|---|---|---|
+| Aether core (`libaether_cli.so`) | 2.5.0 | AGPL-3.0 | https://github.com/CluvexStudio/Aether |
+| psiphon-tunnel-core (`libpsiphon-tunnel-core.so`) | bundled with Aether 2.5.0 | GPL-3.0 | https://github.com/Psiphon-Labs/psiphon-tunnel-core |
+| lyrebird (`liblyrebird.so`) | bundled with Aether 2.5.0 | GPL-3.0 | https://gitlab.torproject.org/tpo/anti-censorship/pluggable-transports/lyrebird |
+| hev-socks5-tunnel (`libhev-socks5-tunnel.so`) | 2.19.3 | MIT | https://github.com/heiher/hev-socks5-tunnel |
+| AndroidX / Jetpack Compose / Material 3 | see version catalog | Apache-2.0 | https://developer.android.com/jetpack |
+| Gson | 2.11.0 | Apache-2.0 | https://github.com/google/gson |
+| Kotlin standard library and coroutines | see version catalog | Apache-2.0 | https://kotlinlang.org |
+
+Full license texts for the bundled native components are shipped inside the APK under
+`assets/licenses/`:
+
+  app/src/main/assets/licenses/aether-LICENSE.txt
+  app/src/main/assets/licenses/psiphon-tunnel-core-LICENSE.txt
+  app/src/main/assets/licenses/psiphon-tunnel-core-THIRD-PARTY-NOTICES.txt
+  app/src/main/assets/licenses/lyrebird-LICENSE.txt
+  app/src/main/assets/licenses/lyrebird-LICENSE-GPL3.txt
+  app/src/main/assets/licenses/lyrebird-THIRD-PARTY-NOTICES.txt
+
+The native binaries are unmodified official builds. Their corresponding source is available
+from the upstream projects listed above and from the Aether release archive described in the
+README.
+
+No warranty
+-----------
+
+AetherShield is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY;
+without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+See the AGPL-3.0 for details.

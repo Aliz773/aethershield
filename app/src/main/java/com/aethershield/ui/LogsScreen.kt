@@ -31,9 +31,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import com.aethershield.AppContainer
 import com.aethershield.R
 import com.aethershield.core.LogEntry
@@ -63,11 +66,16 @@ fun LogsScreen() {
     var query by remember { mutableStateOf("") }
     var autoScroll by remember { mutableStateOf(true) }
     val listState = rememberLazyListState()
+    val lifecycleOwner = LocalLifecycleOwner.current
 
+    // Poll only while the screen is actually started; a backgrounded app must not keep waking
+    // up once a second. The composable is also removed when the user navigates away.
     val status by produceState(initialValue = AppContainer.connection.engineStatus()) {
-        while (true) {
-            value = AppContainer.connection.engineStatus()
-            delay(1_000)
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                value = AppContainer.connection.engineStatus()
+                delay(1_000)
+            }
         }
     }
 
@@ -94,6 +102,11 @@ fun LogsScreen() {
                     stringResource(R.string.logs_hint),
                     style = AetherText.label,
                     color = scheme.onSurfaceVariant,
+                )
+                Text(
+                    stringResource(R.string.logs_privacy),
+                    style = AetherText.label,
+                    color = scheme.onSurfaceVariant.copy(alpha = 0.8f),
                 )
             }
             TextButton(onClick = {

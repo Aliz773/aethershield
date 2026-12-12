@@ -46,6 +46,9 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -57,6 +60,7 @@ import androidx.compose.ui.res.stringResource
 import com.aethershield.R
 import com.aethershield.core.ConnectionState
 import com.aethershield.core.LatencyState
+import com.aethershield.core.labelRes
 import com.aethershield.ui.theme.AetherText
 import com.aethershield.ui.theme.Palette
 import com.aethershield.ui.theme.Radius
@@ -85,15 +89,20 @@ fun AetherCard(
 fun AetherIconButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    contentDescription: String? = null,
     content: @Composable () -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
     Box(
         modifier
-            .size(40.dp)
+            // 48dp is the minimum touch target from the accessibility guidelines.
+            .size(48.dp)
             .clip(CircleShape)
             .background(scheme.surfaceContainer)
             .border(1.dp, scheme.outline.copy(alpha = 0.5f), CircleShape)
+            .semantics {
+                if (contentDescription != null) this.contentDescription = contentDescription
+            }
             .clickable(role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) { content() }
@@ -107,6 +116,8 @@ fun AetherTopBar(
     onShare: (() -> Unit)? = null,
     onMore: (() -> Unit)? = null,
     back: (@Composable () -> Unit)? = null,
+    /** Content anchored to the More button, typically the DropdownMenu it opens. */
+    menu: (@Composable () -> Unit)? = null,
 ) {
     val scheme = MaterialTheme.colorScheme
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -142,7 +153,10 @@ fun AetherTopBar(
             )
         }
         if (onShare != null) {
-            AetherIconButton(onClick = onShare) {
+            AetherIconButton(
+                onClick = onShare,
+                contentDescription = stringResource(R.string.cd_share),
+            ) {
                 Icon(
                     Icons.Default.Share,
                     contentDescription = null,
@@ -153,13 +167,20 @@ fun AetherTopBar(
             Spacer(Modifier.width(8.dp))
         }
         if (onMore != null) {
-            AetherIconButton(onClick = onMore) {
-                Icon(
-                    Icons.Default.MoreVert,
-                    contentDescription = null,
-                    tint = scheme.onSurfaceVariant,
-                    modifier = Modifier.size(19.dp),
-                )
+            Box {
+                AetherIconButton(
+                    onClick = onMore,
+                    contentDescription = stringResource(R.string.cd_more),
+                ) {
+                    Icon(
+                        Icons.Default.MoreVert,
+                        contentDescription = null,
+                        tint = scheme.onSurfaceVariant,
+                        modifier = Modifier.size(19.dp),
+                    )
+                }
+                // Anchored inside the button's own Box, so a menu opens under the actual button.
+                menu?.invoke()
             }
         }
     }
@@ -189,6 +210,8 @@ fun AetherConnectionButton(
         connected -> Palette.Cyan
         else -> Palette.Blue
     }
+    val stateLabel = stringResource(state.labelRes())
+    val buttonDescription = stringResource(R.string.cd_connection)
     val iconTint by animateColorAsState(
         targetValue = if (connected) Palette.Cyan else scheme.onSurface,
         label = "powerTint",
@@ -205,6 +228,10 @@ fun AetherConnectionButton(
         modifier
             .size(diameter)
             .clip(CircleShape)
+            .semantics {
+                contentDescription = buttonDescription
+                stateDescription = stateLabel
+            }
             .clickable(
                 enabled = state !is ConnectionState.Disconnecting,
                 role = Role.Button,
@@ -285,12 +312,22 @@ fun ConnectionStatusText(
     }
 }
 
-/** Latency, colour-coded. "-- ms" means never measured, "Timeout" means it failed. */
+/**
+ * Latency, colour-coded and tappable: each tap asks the tunnel for one fresh measurement.
+ * "-- ms" means it has not been measured yet, "Timeout" means the last attempt failed.
+ */
 @Composable
-fun PingIndicator(state: LatencyState, modifier: Modifier = Modifier) {
+fun PingIndicator(
+    state: LatencyState,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
     val scheme = MaterialTheme.colorScheme
-    val color = when (state) {
-        is LatencyState.Measured -> when {
+    val measuring = state is LatencyState.Measuring
+    val color = when {
+        measuring -> scheme.primary
+        state is LatencyState.Measured -> when {
             state.millis <= 80 -> Palette.Green
             state.millis <= 150 -> Palette.Amber
             else -> Palette.Red
@@ -299,10 +336,30 @@ fun PingIndicator(state: LatencyState, modifier: Modifier = Modifier) {
     }
     val text = when (state) {
         LatencyState.Unknown -> "-- ms"
+        LatencyState.Measuring -> "\u2026"
         LatencyState.Timeout -> stringResource(R.string.latency_timeout)
         is LatencyState.Measured -> "${state.millis} ms"
     }
-    Row(modifier, verticalAlignment = Alignment.CenterVertically) {
+    val action = stringResource(
+        if (measuring) R.string.latency_measuring else R.string.latency_measure
+    )
+    Row(
+        modifier
+            .heightIn(min = 48.dp)
+            .clip(RoundedCornerShape(Radius.small))
+            .clickable(
+                enabled = enabled && !measuring,
+                role = Role.Button,
+                onClick = onClick,
+            )
+            .semantics {
+                contentDescription = action
+                if (measuring) stateDescription = action
+            }
+            .padding(horizontal = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center,
+    ) {
         GlyphSignal(tint = color, modifier = Modifier.size(13.dp))
         Spacer(Modifier.width(5.dp))
         Text(text = text, style = AetherText.label, color = color)

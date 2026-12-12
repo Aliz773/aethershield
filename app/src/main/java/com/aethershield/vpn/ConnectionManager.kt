@@ -3,6 +3,7 @@ package com.aethershield.vpn
 import com.aethershield.core.ConnectionState
 import com.aethershield.core.EngineEndpoint
 import com.aethershield.core.EngineStatus
+import com.aethershield.core.EngineUnavailableException
 import com.aethershield.core.ExitFinder
 import com.aethershield.core.ExitInfo
 import com.aethershield.core.LatencyState
@@ -16,6 +17,7 @@ import com.aethershield.core.TunnelEngine
 import com.aethershield.core.TunnelHost
 import com.aethershield.core.TunnelMode
 import com.aethershield.core.VpnSettings
+import android.os.SystemClock
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -33,6 +35,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * The ONE authoritative connection lifecycle. Service, notification and UI all use this.
@@ -54,6 +57,8 @@ class ConnectionManager(
     private val exitFinder: ExitFinder = SocksExitFinder,
     /** Blocking latency measurement through the tunnel; injectable so tests stay offline. */
     private val latencyProbe: (EngineEndpoint) -> LatencyState = DEFAULT_LATENCY,
+    /** Monotonic clock. Injected so the JVM tests do not need Android's SystemClock. */
+    private val clock: () -> Long = { SystemClock.elapsedRealtime() },
 ) {
     data class Timing(
         /** How often the monitor wakes up; also the traffic sampling period. */
@@ -61,9 +66,11 @@ class ConnectionManager(
         /** How often the free "is the process still there" check runs. */
         val processCheckMs: Long = 2_000,
         /** How often a real CONNECT is pushed through the tunnel. Kept infrequent on purpose. */
-        val probeIntervalMs: Long = 30_000,
-        /** Consecutive failed probes before the tunnel counts as dead (~1 minute). */
+        val probeIntervalMs: Long = 15_000,
+        /** Consecutive failed probes before the tunnel counts as dead (~30 seconds). */
         val probeMisses: Int = 2,
+        /** A failed probe is forgiven while real user traffic moved this recently. */
+        val probeGraceMs: Long = 30_000,
         /** Session age that resets the retry budget. */
         val healthySessionMs: Long = 60_000,
         val maxAttempts: Int = 5,
@@ -73,8 +80,6 @@ class ConnectionManager(
         val exitRefreshMs: Long = 60_000,
         /** How often to retry when the exit could not be learned yet. */
         val exitRetryMs: Long = 15_000,
-        /** How often the latency through the tunnel is re-measured. */
-        val pingIntervalMs: Long = 10_000,
     )
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -90,9 +95,23 @@ class ConnectionManager(
     private val _exit = MutableStateFlow<ExitInfo?>(null)
     val exitInfo: StateFlow<ExitInfo?> = _exit.asStateFlow()
 
-    /** Real latency through the tunnel: measured, timed out, or not measured yet. */
+    /** Real latency through the tunnel: measured, in flight, timed out, or not asked yet. */
     private val _latency = MutableStateFlow<LatencyState>(LatencyState.Unknown)
     val latency: StateFlow<LatencyState> = _latency.asStateFlow()
+
+    /**
+     * One latency probe at a time: a second tap while the first is still running is ignored
+     * instead of stacking sockets and then racing to publish the older answer.
+     */
+    private val latencyInFlight = AtomicBoolean(false)
+
+    /**
+     * Bumped by [resetLiveState] on every connect/disconnect. A probe captures it before it
+     * starts and may only publish if it still matches, so a result that arrives after the
+     * tunnel changed is discarded rather than shown for the wrong session.
+     */
+    @Volatile
+    private var latencyGeneration = 0L
 
     /** The SOCKS5 port of the running tunnel; null when there is nothing to share. */
     private val _endpoint = MutableStateFlow<EngineEndpoint?>(null)
@@ -108,6 +127,40 @@ class ConnectionManager(
     fun engineStatus(): EngineStatus = engine.status()
 
     fun clearLogs() = engine.clearLog()
+
+    /**
+     * Takes exactly one new latency measurement through the running tunnel. Only a tap while
+     * Connected starts a probe; repeated taps during that probe return null and change
+     * nothing. The returned Job is for tests -- the UI only cares about the [latency] flow.
+     */
+    fun refreshLatency(): Job? {
+        val endpoint = _endpoint.value
+        if (endpoint == null || _state.value !is ConnectionState.Connected) return null
+        if (!latencyInFlight.compareAndSet(false, true)) return null
+        val generation = latencyGeneration
+        _latency.value = LatencyState.Measuring
+        if (generation != latencyGeneration) {
+            // The tunnel was reset between the checks above and the state change.
+            latencyInFlight.set(false)
+            _latency.value = LatencyState.Unknown
+            return null
+        }
+        return scope.launch {
+            try {
+                val measured = withContext(Dispatchers.IO) {
+                    runCatching { latencyProbe(endpoint) }.getOrElse { LatencyState.Timeout }
+                }
+                if (generation == latencyGeneration &&
+                    _endpoint.value == endpoint &&
+                    _state.value is ConnectionState.Connected
+                ) {
+                    _latency.value = measured
+                }
+            } finally {
+                latencyInFlight.set(false)
+            }
+        }
+    }
 
     /** The returned Job completes when the session has ended (Connected kept, or Error). */
     fun connect(settings: VpnSettings, host: TunnelHost): Job = scope.launch {
@@ -147,14 +200,18 @@ class ConnectionManager(
 
     /**
      * Synchronous last resort for Service.onDestroy(), where the scope is already cancelled.
-     * Leaves the VPN in a clean Disconnected state instead of a stale "Connected".
+     * Resources are released and a stale "Connected" becomes Disconnected, but an Error is
+     * deliberately kept: the service is stopped *because* of that error, and the user still
+     * needs to read why the tunnel went away.
      */
     fun killNow() {
         session?.cancel()
         session = null
         engine.stopNow()
         resetLiveState()
-        _state.value = ConnectionState.Disconnected
+        if (_state.value !is ConnectionState.Error) {
+            _state.value = ConnectionState.Disconnected
+        }
     }
 
     private suspend fun runSession(settings: VpnSettings, host: TunnelHost) {
@@ -173,7 +230,7 @@ class ConnectionManager(
         var smartIndex = 0
 
         while (currentCoroutineContext().isActive) {
-            val startedAt = System.currentTimeMillis()
+            val startedAt = clock()
             val mode =
                 if (settings.mode == TunnelMode.SMART) SmartPlan.modeFor(smartIndex) else settings.mode
             val attempt = settings.copy(mode = mode)
@@ -183,10 +240,15 @@ class ConnectionManager(
                     if (failures == 0) ConnectionState.Connecting else ConnectionState.Reconnecting
                 val endpoint = engine.start(attempt)
                 host.attach(endpoint)
+                // A greeting only proves the listener exists. This CONNECT proves the core can
+                // actually carry traffic, so "Connected" is never published on a dead tunnel.
+                if (!probe(endpoint)) {
+                    throw EngineUnavailableException("the tunnel is up but does not carry traffic")
+                }
                 failures = 0
                 _activeMode.value = mode
                 _endpoint.value = endpoint
-                _state.value = ConnectionState.Connected(System.currentTimeMillis())
+                _state.value = ConnectionState.Connected(clock())
                 monitor(endpoint, host)
                 lastProblem = "the tunnel stopped answering"
             } catch (e: CancellationException) {
@@ -200,7 +262,7 @@ class ConnectionManager(
 
             // A session that only just came up and died again is a failure; one that ran
             // for a while earns a fresh budget of attempts.
-            if (System.currentTimeMillis() - startedAt >= timing.healthySessionMs) failures = 0
+            if (clock() - startedAt >= timing.healthySessionMs) failures = 0
             failures++
             if (failures > timing.maxAttempts) {
                 fail(host, lastProblem)
@@ -227,19 +289,10 @@ class ConnectionManager(
             } catch (_: Throwable) {
             }
         }
-        val pinger = launch {
-            try {
-                pollPing(endpoint)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Throwable) {
-            }
-        }
         try {
             watchLoop(endpoint, host)
         } finally {
             lookup.cancel()
-            pinger.cancel()
         }
     }
 
@@ -250,14 +303,23 @@ class ConnectionManager(
      */
     private suspend fun watchLoop(endpoint: EngineEndpoint, host: TunnelHost) {
         var misses = 0
-        val startedAt = System.currentTimeMillis()
+        val startedAt = clock()
         var lastProbe = startedAt
         var lastProcessCheck = startedAt
+        var lastTrafficAt = startedAt
+        var lastUp = 0L
+        var lastDown = 0L
 
         while (currentCoroutineContext().isActive) {
             delay(timing.tickMs)
-            val now = System.currentTimeMillis()
-            _traffic.value = meter.sample(host.traffic(), now)
+            val now = clock()
+            val snapshot = meter.sample(host.traffic(), now)
+            _traffic.value = snapshot
+            if (snapshot.upBytes != lastUp || snapshot.downBytes != lastDown) {
+                lastUp = snapshot.upBytes
+                lastDown = snapshot.downBytes
+                lastTrafficAt = now
+            }
 
             if (now - lastProcessCheck >= timing.processCheckMs) {
                 lastProcessCheck = now
@@ -266,6 +328,10 @@ class ConnectionManager(
             if (now - lastProbe >= timing.probeIntervalMs) {
                 lastProbe = now
                 if (probe(endpoint)) {
+                    misses = 0
+                } else if (now - lastTrafficAt < timing.probeGraceMs) {
+                    // The probe target may be blocked while the tunnel still works for the
+                    // user's own traffic, so do not tear down a tunnel that is demonstrably busy.
                     misses = 0
                 } else if (++misses >= timing.probeMisses) {
                     return
@@ -289,16 +355,6 @@ class ConnectionManager(
         }
     }
 
-    private suspend fun pollPing(endpoint: EngineEndpoint) {
-        while (currentCoroutineContext().isActive) {
-            val measured = withContext(Dispatchers.IO) {
-                runCatching { latencyProbe(endpoint) }.getOrElse { LatencyState.Timeout }
-            }
-            _latency.value = measured
-            delay(timing.pingIntervalMs)
-        }
-    }
-
     private fun fail(host: TunnelHost, message: String) {
         engine.stopNow()
         host.detach()
@@ -307,6 +363,8 @@ class ConnectionManager(
     }
 
     private fun resetLiveState() {
+        // Invalidate any probe still in flight before clearing what it would publish to.
+        latencyGeneration++
         meter.reset()
         _traffic.value = TrafficSnapshot()
         _exit.value = null
@@ -330,21 +388,31 @@ class ConnectionManager(
     }
 
     companion object {
-        /** Cloudflare answers HTTPS here, so a granted CONNECT means traffic really flowed. */
-        private const val PROBE_TARGET_HOST = "1.1.1.1"
-        private const val PROBE_TARGET_PORT = 443
+        /**
+         * A probe target must be a literal IPv4 so no DNS happens outside the tunnel. Three
+         * independent HTTPS endpoints are tried in turn: relying on one address makes a
+         * network that blocks that exact IP look like a dead tunnel.
+         */
+        private val PROBE_TARGETS = listOf(
+            "1.1.1.1" to 443,
+            "1.0.0.1" to 443,
+            "8.8.8.8" to 443,
+        )
 
         private val DEFAULT_LATENCY: (EngineEndpoint) -> LatencyState = { endpoint ->
             TunnelLatency.measure(proxyHost = endpoint.host, proxyPort = endpoint.port)
         }
 
         private val DEFAULT_PROBE: (EngineEndpoint) -> Boolean = { endpoint ->
-            SocksProbe.connectsThrough(
-                host = endpoint.host,
-                port = endpoint.port,
-                targetHost = PROBE_TARGET_HOST,
-                targetPort = PROBE_TARGET_PORT,
-            )
+            PROBE_TARGETS.any { (host, port) ->
+                SocksProbe.connectsThrough(
+                    host = endpoint.host,
+                    port = endpoint.port,
+                    targetHost = host,
+                    targetPort = port,
+                    timeoutMs = 3_000,
+                )
+            }
         }
     }
 }

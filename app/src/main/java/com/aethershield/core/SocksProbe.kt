@@ -61,7 +61,10 @@ internal object SocksProbe {
             }
             val greeting = ByteArray(2)
             val input = sock.getInputStream()
-            if (!input.readFully(greeting, 2) || greeting[1] != 0.toByte()) return false
+            if (!input.readFully(greeting, 2) ||
+                greeting[0] != 5.toByte() ||
+                greeting[1] != 0.toByte()
+            ) return false
 
             // VER, CMD=CONNECT, RSV, ATYP=IPv4, address, port
             val request = byteArrayOf(5, 1, 0, 1) +

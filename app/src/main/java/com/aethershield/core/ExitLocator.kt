@@ -1,6 +1,7 @@
 package com.aethershield.core
 
 import android.util.Log
+import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.net.InetSocketAddress
@@ -23,6 +24,7 @@ object SocksExitFinder : ExitFinder {
     private const val PATH = "/cdn-cgi/trace"
     private const val HTTPS_PORT = 443
     private const val TIMEOUT_MS = 8_000
+    private const val MAX_BODY_BYTES = 1024 * 1024
 
     /**
      * A literal address first: it needs no DNS and the proxy is guaranteed to accept an
@@ -110,8 +112,23 @@ object SocksExitFinder : ExitFinder {
         return input.readN(ByteArray(addrLength + 2), addrLength + 2)
     }
 
-    private fun readBody(input: InputStream): String {
-        val raw = input.readBytes().toString(Charsets.ISO_8859_1)
+    /** Reads at most [limit] bytes; null if the peer sent more. API 29-safe. */
+    private fun readLimited(input: InputStream, limit: Int): ByteArray? {
+        val out = ByteArrayOutputStream(minOf(limit, 16 * 1024))
+        val buffer = ByteArray(8 * 1024)
+        while (out.size() <= limit) {
+            val read = input.read(buffer)
+            if (read < 0) return out.toByteArray()
+            out.write(buffer, 0, read)
+        }
+        return null
+    }
+
+    private fun readBody(input: InputStream): String? {
+        // `/cdn-cgi/trace` is a tiny page. A malicious or broken proxy could claim an
+        // enormous body, so never read more than one bounded buffer.
+        val bytes = readLimited(input, MAX_BODY_BYTES) ?: return null
+        val raw = bytes.toString(Charsets.ISO_8859_1)
         val split = raw.indexOf("\r\n\r\n")
         if (split < 0) return raw
         val head = raw.substring(0, split).lowercase()
@@ -127,11 +144,12 @@ object SocksExitFinder : ExitFinder {
             val lineEnd = body.indexOf("\r\n", i)
             if (lineEnd < 0) break
             val size = body.substring(i, lineEnd).trim().toIntOrNull(16) ?: break
-            if (size == 0) break
+            if (size <= 0) break
             val start = lineEnd + 2
-            val end = minOf(start + size, body.length)
-            out.append(body, start, end)
-            i = end + 2
+            if (start + size > body.length) break
+            if (out.length + size > MAX_BODY_BYTES) break
+            out.append(body, start, start + size)
+            i = start + size + 2
         }
         return out.toString()
     }

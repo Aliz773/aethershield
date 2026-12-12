@@ -2,8 +2,10 @@
 
 package com.aethershield.ui
 
+import android.annotation.SuppressLint
 import android.Manifest
 import android.app.Activity
+import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -30,6 +32,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -42,6 +45,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -63,6 +67,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.core.content.edit
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -109,7 +114,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
 class HomeViewModel(
-    manager: ConnectionManager,
+    private val manager: ConnectionManager,
     private val repo: SettingsRepository,
 ) : ViewModel() {
     val state: StateFlow<ConnectionState> = manager.state
@@ -125,6 +130,9 @@ class HomeViewModel(
     fun setRegion(code: String?) { viewModelScope.launch { repo.setPsiphonRegion(code) } }
     fun setIp(v: IpVersion) { viewModelScope.launch { repo.setIpVersion(v) } }
 
+    /** One tap on the ping indicator = one fresh measurement through the live tunnel. */
+    fun refreshLatency() { manager.refreshLatency() }
+
     companion object {
         val Factory = viewModelFactory {
             initializer { HomeViewModel(AppContainer.connection, AppContainer.settings) }
@@ -133,12 +141,14 @@ class HomeViewModel(
 }
 
 private const val PLACEHOLDER = "\u2014"
+private const val KEY_NOTIF_ASKED = "notification_rationale_shown"
 
 private fun formatElapsed(ms: Long): String {
     val s = ms / 1000
     return "%02d:%02d:%02d".format(s / 3600, (s % 3600) / 60, s % 60)
 }
 
+@SuppressLint("InlinedApi")
 @Composable
 fun HomeScreen(
     onOpenSharing: () -> Unit,
@@ -159,24 +169,45 @@ fun HomeScreen(
     var showCountryPicker by remember { mutableStateOf(false) }
     var showMore by remember { mutableStateOf(false) }
 
-    val notifPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
-    LaunchedEffect(Unit) {
-        if (Build.VERSION.SDK_INT >= 33 &&
-            ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) !=
-            PackageManager.PERMISSION_GRANTED
-        ) notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
-    }
-
     val consent = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
         if (r.resultCode == Activity.RESULT_OK) VpnController.start(ctx)
     }
 
+    fun startVpn() {
+        val intent = VpnController.consentIntent(ctx)
+        if (intent != null) consent.launch(intent) else VpnController.start(ctx)
+    }
+
+    // Notifications are requested on the first Connect, with a short explanation, instead of
+    // surprising a brand-new user the moment Home opens. A refusal never blocks the VPN: the
+    // foreground service keeps running, only the notification is hidden.
+    val uiPrefs = remember { ctx.getSharedPreferences("aethershield_ui", Context.MODE_PRIVATE) }
+    var showNotifRationale by remember { mutableStateOf(false) }
+    fun notificationsMissing(): Boolean = Build.VERSION.SDK_INT >= 33 &&
+        ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) !=
+        PackageManager.PERMISSION_GRANTED
+
+    val notifPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        startVpn()
+    }
+
+    fun beginConnect() {
+        val alreadyAsked = uiPrefs.getBoolean(KEY_NOTIF_ASKED, false)
+        if (notificationsMissing() && !alreadyAsked) {
+            showNotifRationale = true
+        } else if (notificationsMissing()) {
+            // The system may still show the dialog; if it is permanently denied this returns
+            // immediately and the VPN starts anyway.
+            uiPrefs.edit { putBoolean(KEY_NOTIF_ASKED, true) }
+            notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            startVpn()
+        }
+    }
+
     fun onMainButton() {
         when (state) {
-            ConnectionState.Disconnected, is ConnectionState.Error -> {
-                val intent = VpnController.consentIntent(ctx)
-                if (intent != null) consent.launch(intent) else VpnController.start(ctx)
-            }
+            ConnectionState.Disconnected, is ConnectionState.Error -> beginConnect()
             ConnectionState.Disconnecting -> Unit
             else -> VpnController.stop(ctx)
         }
@@ -203,28 +234,27 @@ fun HomeScreen(
             subtitle = stringResource(R.string.app_subtitle),
             onShare = onOpenSharing,
             onMore = { showMore = true },
+            menu = {
+                DropdownMenu(expanded = showMore, onDismissRequest = { showMore = false }) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.nav_settings)) },
+                        onClick = { showMore = false; onOpenSettings() },
+                    )
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.nav_logs)) },
+                        onClick = { showMore = false; onOpenLogs() },
+                    )
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.nav_sharing)) },
+                        onClick = { showMore = false; onOpenSharing() },
+                    )
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.nav_about)) },
+                        onClick = { showMore = false; onOpenAbout() },
+                    )
+                }
+            },
         )
-
-        Box {
-            DropdownMenu(expanded = showMore, onDismissRequest = { showMore = false }) {
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.nav_settings)) },
-                    onClick = { showMore = false; onOpenSettings() },
-                )
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.nav_logs)) },
-                    onClick = { showMore = false; onOpenLogs() },
-                )
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.nav_sharing)) },
-                    onClick = { showMore = false; onOpenSharing() },
-                )
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.nav_about)) },
-                    onClick = { showMore = false; onOpenAbout() },
-                )
-            }
-        }
 
         Spacer(Modifier.height(4.dp))
 
@@ -236,7 +266,7 @@ fun HomeScreen(
             if (s is ConnectionState.Connected) {
                 val elapsed by produceState(0L, s) {
                     while (true) {
-                        value = System.currentTimeMillis() - s.sinceMillis
+                        value = android.os.SystemClock.elapsedRealtime() - s.sinceElapsedRealtime
                         delay(1_000)
                     }
                 }
@@ -263,6 +293,8 @@ fun HomeScreen(
         ServerCard(
             exit = exit,
             latency = latency,
+            latencyEnabled = s is ConnectionState.Connected,
+            onMeasureLatency = vm::refreshLatency,
             regionCode = settings.psiphonRegion,
             canPickCountry = settings.mode.hasSelectableCountry,
             onPickCountry = { showCountryPicker = true },
@@ -281,9 +313,43 @@ fun HomeScreen(
             } else {
                 PLACEHOLDER
             },
-            regionLabel = settings.psiphonRegion?.let { countryLabel(it) }
-                ?: stringResource(R.string.country_auto),
+            regionLabel = if (settings.mode.hasSelectableCountry) {
+                settings.psiphonRegion?.let { countryLabel(it) }
+                    ?: stringResource(R.string.country_auto)
+            } else {
+                null
+            },
             onManage = { showSheet = true },
+        )
+    }
+
+    if (showNotifRationale) {
+        AlertDialog(
+            onDismissRequest = {
+                showNotifRationale = false
+                uiPrefs.edit { putBoolean(KEY_NOTIF_ASKED, true) }
+                startVpn()
+            },
+            title = { Text(stringResource(R.string.notif_rationale_title)) },
+            text = { Text(stringResource(R.string.notif_rationale_body)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    showNotifRationale = false
+                    uiPrefs.edit { putBoolean(KEY_NOTIF_ASKED, true) }
+                    notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+                }) {
+                    Text(stringResource(R.string.notif_allow))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    showNotifRationale = false
+                    uiPrefs.edit { putBoolean(KEY_NOTIF_ASKED, true) }
+                    startVpn()
+                }) {
+                    Text(stringResource(R.string.notif_not_now))
+                }
+            },
         )
     }
 
@@ -402,6 +468,8 @@ private fun SectionTitle(text: String) {
 private fun ServerCard(
     exit: ExitInfo?,
     latency: LatencyState,
+    latencyEnabled: Boolean,
+    onMeasureLatency: () -> Unit,
     regionCode: String?,
     canPickCountry: Boolean,
     onPickCountry: () -> Unit,
@@ -420,7 +488,11 @@ private fun ServerCard(
             leading = { GlyphServer(tint = scheme.primary, modifier = Modifier.size(22.dp)) },
             trailing = {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    PingIndicator(latency)
+                    PingIndicator(
+                        state = latency,
+                        enabled = latencyEnabled,
+                        onClick = onMeasureLatency,
+                    )
                     Spacer(Modifier.width(8.dp))
                     AetherChevron()
                 }
@@ -436,24 +508,19 @@ private fun ServerCard(
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        HorizontalDivider(color = scheme.outline.copy(alpha = 0.4f))
-        AetherInfoRow(
-            label = stringResource(R.string.exit_country_title),
-            value = regionCode?.let { countryLabel(it) } ?: stringResource(R.string.country_auto),
-            leading = { GlyphGlobe(tint = scheme.primary, modifier = Modifier.size(22.dp)) },
-            trailing = {
-                if (canPickCountry) {
-                    AetherChevron()
-                } else {
-                    Text(
-                        stringResource(R.string.exit_country_auto_hint),
-                        style = AetherText.label,
-                        color = scheme.onSurfaceVariant,
-                    )
-                }
-            },
-            onClick = if (canPickCountry) onPickCountry else null,
-        )
+        // A plain WARP exit has no country to choose: hide the row entirely instead of showing
+        // a disabled selector that looks like it can be changed.
+        if (canPickCountry) {
+            HorizontalDivider(color = scheme.outline.copy(alpha = 0.4f))
+            AetherInfoRow(
+                label = stringResource(R.string.exit_country_title),
+                value = regionCode?.let { countryLabel(it) }
+                    ?: stringResource(R.string.country_auto),
+                leading = { GlyphGlobe(tint = scheme.primary, modifier = Modifier.size(22.dp)) },
+                trailing = { AetherChevron() },
+                onClick = onPickCountry,
+            )
+        }
     }
 }
 
@@ -540,7 +607,7 @@ private fun TrafficColumn(
 private fun ConfigurationCard(
     modeLabel: String,
     transportLabel: String,
-    regionLabel: String,
+    regionLabel: String?,
     onManage: () -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
@@ -560,8 +627,15 @@ private fun ConfigurationCard(
             ConfigPill(stringResource(R.string.cfg_mode), modeLabel, Modifier.weight(1f))
             ConfigPill(stringResource(R.string.cfg_transport), transportLabel, Modifier.weight(1f))
         }
-        Spacer(Modifier.height(8.dp))
-        ConfigPill(stringResource(R.string.cfg_country_short), regionLabel, Modifier.fillMaxWidth())
+        // Only a Psiphon exit has a country; the pill is absent for every other mode.
+        if (regionLabel != null) {
+            Spacer(Modifier.height(8.dp))
+            ConfigPill(
+                stringResource(R.string.cfg_country_short),
+                regionLabel,
+                Modifier.fillMaxWidth(),
+            )
+        }
     }
 }
 

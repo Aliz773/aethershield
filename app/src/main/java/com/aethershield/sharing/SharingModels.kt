@@ -48,16 +48,19 @@ fun deviceName(userAgent: String?): String? {
     }
 }
 
-/** One device using the shared proxy right now. */
+/**
+ * One guest device, aggregated across every HTTP/SOCKS connection it opened while sharing
+ * was on. Byte counters are cumulative, so parallel browser connections do not add rows.
+ */
 data class SharedClient(
     val id: Long,
     val address: String,
-    val port: Int,
+    /** Protocols this device has used, for example `HTTP` or `HTTP + SOCKS5`. */
     val protocol: String,
     val os: ClientOs,
     val userAgent: String?,
     val deviceName: String? = null,
-    val sinceMillis: Long,
+    val sinceElapsedRealtime: Long,
     val upBytes: Long,
     val downBytes: Long,
 )
@@ -67,6 +70,15 @@ data class SharingState(
     val running: Boolean = false,
     val httpPort: Int = DEFAULT_HTTP_PORT,
     val socksPort: Int = DEFAULT_SOCKS_PORT,
+    /**
+     * True while SOCKS5 guests must present [token]. The HTTP listener never asks for a
+     * password: Android's whole-device Wi-Fi proxy cannot send one.
+     */
+    val socksAuth: Boolean = false,
+    /** The one-time SOCKS5 password. Null while [socksAuth] is false. */
+    val token: String? = null,
+    /** The Wi-Fi/hotspot address the sockets are actually bound to. */
+    val bindAddress: String? = null,
     val error: String? = null,
     val clients: List<SharedClient> = emptyList(),
 ) {
@@ -74,6 +86,7 @@ data class SharingState(
         /** Fixed, documented ports: they are what a guest types into its proxy settings. */
         const val DEFAULT_HTTP_PORT = 8080
         const val DEFAULT_SOCKS_PORT = 1080
+        const val AUTH_USER = "aether"
     }
 }
 
@@ -121,11 +134,43 @@ internal object HttpProxyRequest {
         }
     }
 
-    private fun splitHostPort(value: String, defaultPort: Int): Pair<String, Int>? {
-        val colon = value.lastIndexOf(':')
-        val host = if (colon > 0) value.substring(0, colon) else value
-        if (host.isBlank() || host.any { it.isWhitespace() }) return null
-        val port = if (colon > 0) value.substring(colon + 1).toIntOrNull() ?: return null else defaultPort
+    /**
+     * Accepts `host:port`, `host` (using [defaultPort]), and the bracketed IPv6 forms
+     * `[2001:db8::1]:443` and `[2001:db8::1]`. An unbracketed IPv6 literal is rejected
+     * because the last colon is genuinely ambiguous. Ports must be 1..65535.
+     */
+    internal fun splitHostPort(value: String, defaultPort: Int): Pair<String, Int>? {
+        if (value.isBlank() || value.any { it.isWhitespace() }) return null
+
+        val rawHost: String
+        val portText: String?
+        if (value.startsWith("[")) {
+            val end = value.indexOf(']')
+            if (end < 0) return null
+            rawHost = value.substring(1, end)
+            val rest = value.substring(end + 1)
+            portText = when {
+                rest.isEmpty() -> null
+                rest.startsWith(":") -> rest.substring(1)
+                else -> return null
+            }
+        } else {
+            if (value.count { it == ':' } > 1) return null
+            val colon = value.lastIndexOf(':')
+            rawHost = if (colon > 0) value.substring(0, colon) else value
+            portText = if (colon > 0) value.substring(colon + 1) else null
+        }
+
+        val host = rawHost.trim()
+        if (host.isBlank() || host.any { it.isWhitespace() } || '[' in host || ']' in host) return null
+        val port = if (portText == null) defaultPort else portText.toIntOrNull() ?: return null
+        if (port !in 1..65535) return null
+
+        // A colon means this must be a valid IPv6 literal, not a malformed hostname.
+        if (':' in host) {
+            val address = runCatching { java.net.InetAddress.getByName(host) }.getOrNull()
+            if (address !is java.net.Inet6Address) return null
+        }
         return host to port
     }
 }

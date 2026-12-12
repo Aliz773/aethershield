@@ -1,6 +1,7 @@
 package com.aethershield.core
 
 import android.content.Context
+import android.os.SystemClock
 import android.util.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -14,13 +15,13 @@ import java.net.ServerSocket
 import java.util.concurrent.TimeUnit
 
 /**
- * Runs the OFFICIAL prebuilt Aether v2.4.0 CLI binary as a child process
+ * Runs the OFFICIAL prebuilt Aether v2.5.0 CLI binary as a child process
  * (shipped as jniLibs/arm64-v8a/libaether_cli.so so Android lets us exec it),
  * then waits until its local SOCKS5 proxy really answers.
  *
  * Verified against the binary's own embedded `--help`: the mode flags, `--h2/--h3`,
- * `--turbo`, `-4`, `--quick-reconnect`, `--bind` and `--log-level` all exist, and the
- * SOCKS5 default is 127.0.0.1:1819. We never rely on that default: a port is picked for
+ * `--turbo`, `-4`, `--quick-reconnect`, `--bind`, `--native-lib-dir` and `--log-level`
+ * all exist, and the SOCKS5 default is 127.0.0.1:1819. We never rely on that default: a port is picked for
  * us and passed with `--bind`, so a leftover process from a previous run can no longer
  * make the next start fail with a confusing "port already in use".
  */
@@ -38,6 +39,10 @@ class AetherProcessEngine(private val context: Context) : TunnelEngine {
 
     @Volatile
     private var pidMethod: java.lang.reflect.Method? = null
+
+    /** Bumped for every process start; an old log pump must never write into a new session. */
+    @Volatile
+    private var generation = 0
 
     override val isAlive: Boolean
         get() = process?.isAlive == true
@@ -76,49 +81,69 @@ class AetherProcessEngine(private val context: Context) : TunnelEngine {
                 "libaether_cli.so not found in ${exe.parent} (wrong ABI, or packaging not extracted)"
             )
         }
-        synchronized(logLock) { tail.clear() }
-
         val psiphonBinary = resolvePsiphon(settings)
 
-        // The main listener always keeps the WARP exit; a tor/psiphon layer opens a second
-        // listener, and that second one is what the device has to be routed through.
-        val port = freeLoopbackPort()
-        val layered = settings.mode.layer != Layer.NONE
-        val layerPort = if (layered) freeLoopbackPort(exclude = port) else 0
-        val target = EngineEndpoint(AetherArgs.LOOPBACK, if (layered) layerPort else port)
+        // A free port is discovered by opening and immediately closing a loopback socket,
+        // which leaves a tiny race before the core binds it. Retry with a fresh port if the
+        // core reports that exact failure; never hide a real startup error behind a retry.
+        var lastFailure: EngineUnavailableException? = null
+        repeat(PORT_ATTEMPTS) {
+            synchronized(logLock) { tail.clear() }
 
-        val args = AetherArgs.build(settings, port, layerPort, psiphonBinary)
-        val builder = ProcessBuilder(listOf(exe.absolutePath) + args)
-            .directory(context.filesDir)
-            .redirectErrorStream(true)
-        builder.environment()["HOME"] = context.filesDir.absolutePath
+            // The main listener always keeps the WARP exit; a tor/psiphon layer opens a second
+            // listener, and that second one is what the device has to be routed through.
+            val port = freeLoopbackPort()
+            val layered = settings.mode.layer != Layer.NONE
+            val layerPort = if (layered) freeLoopbackPort(exclude = port) else 0
+            val target = EngineEndpoint(AetherArgs.LOOPBACK, if (layered) layerPort else port)
 
-        val p = try {
-            builder.start()
-        } catch (e: IOException) {
-            throw EngineUnavailableException("cannot start Aether: ${e.message}")
+            val args = AetherArgs.build(
+                settings = settings,
+                port = port,
+                layerPort = layerPort,
+                psiphonBinary = psiphonBinary,
+                nativeLibDir = context.applicationInfo.nativeLibraryDir,
+            )
+            val builder = ProcessBuilder(listOf(exe.absolutePath) + args)
+                .directory(context.filesDir)
+                .redirectErrorStream(true)
+            builder.environment()["HOME"] = context.filesDir.absolutePath
+
+            val p = try {
+                builder.start()
+            } catch (e: IOException) {
+                throw EngineUnavailableException("cannot start Aether: ${e.message}")
+            }
+            process = p
+            endpoint = target
+            pumpLogs(p, ++generation)
+
+            // Bootstrapping tor is measured in minutes on a filtered network, not seconds.
+            val timeout = if (settings.mode.slowStart) TOR_TIMEOUT_MS else START_TIMEOUT_MS
+            try {
+                awaitReady(p, target, timeout)
+                return@withContext target
+            } catch (e: EngineUnavailableException) {
+                lastFailure = e
+                stopInternal(graceful = false)
+                if (!isPortRace(e)) throw e
+            }
         }
-        process = p
-        endpoint = target
-        pumpLogs(p)
-
-        // Bootstrapping tor is measured in minutes on a filtered network, not seconds.
-        val timeout = if (settings.mode.slowStart) TOR_TIMEOUT_MS else START_TIMEOUT_MS
-        awaitReady(p, target, timeout)
-        target
+        throw lastFailure ?: EngineUnavailableException("Aether did not start")
     }
 
     /**
-     * `psiphon-tunnel-core` is a separate Go executable. This build does not ship it, so a
-     * psiphon mode fails immediately with a sentence that says so, instead of scanning for a
-     * gateway for a minute and then reporting something unrelated.
+     * `psiphon-tunnel-core` is a separate Go executable shipped next to the Aether CLI in
+     * `jniLibs/<abi>/libpsiphon-tunnel-core.so`. It is executed as a child process when a
+     * Psiphon-layered mode is selected; the text below only fails when the file is missing
+     * from this particular build.
      */
     private fun resolvePsiphon(settings: VpnSettings): String? {
         if (!settings.mode.needsPsiphonBinary) return null
         val binary = File(context.applicationInfo.nativeLibraryDir, PSIPHON_BINARY)
         if (!binary.exists()) {
             throw EngineUnavailableException(
-                "$PSIPHON_BINARY is not bundled with this build (looked in ${binary.parent})"
+                "$PSIPHON_BINARY is missing from this build (looked in ${binary.parent})"
             )
         }
         return binary.absolutePath
@@ -155,8 +180,8 @@ class AetherProcessEngine(private val context: Context) : TunnelEngine {
     }
 
     private suspend fun awaitReady(p: Process, target: EngineEndpoint, timeoutMs: Long) {
-        val deadline = System.currentTimeMillis() + timeoutMs
-        while (System.currentTimeMillis() < deadline) {
+        val deadline = SystemClock.elapsedRealtime() + timeoutMs
+        while (SystemClock.elapsedRealtime() < deadline) {
             currentCoroutineContext().ensureActive()
             if (!p.isAlive) {
                 val code = runCatching { p.exitValue() }.getOrNull()
@@ -172,12 +197,15 @@ class AetherProcessEngine(private val context: Context) : TunnelEngine {
     }
 
     /** Keeps the last lines of the core's stdout so failures can explain themselves. */
-    private fun pumpLogs(p: Process) {
+    private fun pumpLogs(p: Process, myGeneration: Int) {
         Thread({
             try {
                 p.inputStream.bufferedReader().forEachLine { line ->
                     Log.d(TAG, line)
                     synchronized(logLock) {
+                        // The process was replaced while this thread was still draining its
+                        // stream; those lines belong to the previous session.
+                        if (myGeneration != generation) return@synchronized
                         tail.addLast(LogEntry(System.currentTimeMillis(), line))
                         while (tail.size > TAIL_LINES) tail.removeFirst()
                     }
@@ -186,6 +214,14 @@ class AetherProcessEngine(private val context: Context) : TunnelEngine {
                 // process ended
             }
         }, "aether-log").apply { isDaemon = true }.start()
+    }
+
+    /** The core was killed between our port probe and its own bind: retry with another port. */
+    private fun isPortRace(e: EngineUnavailableException): Boolean {
+        val message = e.message?.lowercase().orEmpty()
+        return "address already in use" in message ||
+            "eaddrinuse" in message ||
+            ("bind" in message && "in use" in message)
     }
 
     private fun freeLoopbackPort(exclude: Int? = null): Int {
@@ -201,14 +237,15 @@ class AetherProcessEngine(private val context: Context) : TunnelEngine {
         synchronized(logLock) { tail.takeLast(5).joinToString(" | ") { it.text } }.ifBlank { "(no output)" }
 
     companion object {
-        /** Must match the binary in jniLibs/arm64-v8a/. */
+        /** Must match the binaries in jniLibs/arm64-v8a/. */
         const val BINARY_NAME = "libaether_cli.so"
         const val PSIPHON_BINARY = "libpsiphon-tunnel-core.so"
-        const val CORE_VERSION = "2.4.0"
+        const val CORE_VERSION = "2.5.0"
 
         private const val TAG = "AetherCore"
         private const val START_TIMEOUT_MS = 90_000L
         private const val TOR_TIMEOUT_MS = 240_000L
         private const val TAIL_LINES = 40
+        private const val PORT_ATTEMPTS = 3
     }
 }

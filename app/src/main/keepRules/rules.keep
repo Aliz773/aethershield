@@ -6,3 +6,14 @@
 -keepclasseswithmembernames class * {
     native <methods>;
 }
+
+# WorkManager instantiates workers by their class name at runtime, so R8 cannot see the
+# call path and would otherwise strip doWork() from the release build.
+-keep class com.aethershield.update.UpdateCheckWorker { *; }
+-keepclassmembers class * extends androidx.work.ListenableWorker {
+    public *;
+}
+
+# Gson's classes carry Error Prone annotations, but the annotations are compile-time only and
+# the jar is intentionally excluded from the build. R8 only needs to know they are absent.
+-dontwarn com.google.errorprone.annotations.**

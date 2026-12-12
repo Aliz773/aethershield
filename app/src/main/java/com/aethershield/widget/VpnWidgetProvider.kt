@@ -53,7 +53,13 @@ class VpnWidgetProvider : AppWidgetProvider() {
                 R.id.widget_status,
                 if (state is ConnectionState.Connected) ACCENT else PLAIN,
             )
-            views.setOnClickPendingIntent(R.id.widget_root, toggleIntent(context))
+            // Before VPN consent exists, the only safe action is to open the app. A broadcast
+            // receiver must not try to start an Activity directly from the background.
+            val needsConsent = VpnController.consentIntent(context) != null
+            views.setOnClickPendingIntent(
+                R.id.widget_root,
+                if (needsConsent) openAppIntent(context) else toggleIntent(context),
+            )
             manager.updateAppWidget(id, views)
         }
 
@@ -61,6 +67,14 @@ class VpnWidgetProvider : AppWidgetProvider() {
             context,
             1,
             Intent(context, VpnWidgetProvider::class.java).setAction(ACTION_TOGGLE),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+
+        private fun openAppIntent(context: Context): PendingIntent = PendingIntent.getActivity(
+            context,
+            2,
+            Intent(context, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
 
@@ -72,19 +86,18 @@ class VpnWidgetProvider : AppWidgetProvider() {
                 is ConnectionState.Preparing,
                 -> VpnController.stop(context)
 
-                else -> start(context)
-            }
-        }
+                // Disconnecting is already a stop in progress. Starting again here would be
+                // silently ignored by ConnectionManager and look like a broken button.
+                ConnectionState.Disconnecting -> Unit
 
-        private fun start(context: Context) {
-            // The first run needs the system VPN consent dialog, which only an Activity can show.
-            if (VpnController.consentIntent(context) != null) {
-                context.startActivity(
-                    Intent(context, MainActivity::class.java)
-                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                )
-            } else {
-                VpnController.start(context)
+                else -> {
+                    // Consent can only be granted by an Activity; send the user there.
+                    if (VpnController.consentIntent(context) != null) {
+                        runCatching { openAppIntent(context).send() }
+                    } else {
+                        VpnController.start(context)
+                    }
+                }
             }
         }
     }

@@ -1,7 +1,6 @@
 package com.aethershield.ui
 
 import android.content.Intent
-import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -18,18 +17,26 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.produceState
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.net.toUri
 import com.aethershield.R
 import com.aethershield.core.AetherProcessEngine
 import com.aethershield.ui.components.AetherCard
@@ -42,13 +49,19 @@ import com.aethershield.ui.theme.AetherText
 import com.aethershield.ui.theme.Palette
 import com.aethershield.ui.theme.Radius
 import com.aethershield.ui.theme.Space
+import com.aethershield.update.UpdateInstaller
 import com.aethershield.update.UpdateScheduler
 import com.aethershield.update.UpdateStore
 import com.aethershield.update.VersionMath
-import kotlinx.coroutines.delay
+import com.aethershield.update.toUpdateInfo
 
 private const val TELEGRAM_URL = "https://t.me/TS_PETROS313"
 private const val DEVELOPER_GITHUB = "https://github.com/Aliz773"
+
+private const val REPO_URL = "$DEVELOPER_GITHUB/AetherShield"
+private const val RELEASE_URL = "$REPO_URL/releases"
+private const val LICENSE_URL = "$REPO_URL/blob/main/LICENSE"
+private const val PRIVACY_URL = "$REPO_URL/blob/main/PRIVACY.md"
 
 /** The upstream project this app is a front-end for; taken from its own release metadata. */
 private const val CORE_GITHUB = "https://github.com/CluvexStudio/Aether"
@@ -64,18 +77,22 @@ fun AboutScreen(onBack: () -> Unit) {
         }.getOrNull() ?: "1.0"
     }
 
-    val known by produceState(initialValue = UpdateStore.load(context)) {
-        while (true) {
-            value = UpdateStore.load(context)
-            delay(2_000)
-        }
-    }
-    val update = known?.takeIf { VersionMath.isNewer(it.version, version) }
+    // Push, not poll: the worker updates this flow, and the screen re-renders once.
+    val updates by remember(context) { UpdateStore.observe(context) }.collectAsState()
+    val known = updates?.known
+    val checking = updates?.checking == true
+    val error = updates?.error
+    val update = known?.toUpdateInfo()?.takeIf { VersionMath.isNewer(it.version, version) }
+    val sourceUrl = "$REPO_URL/tree/v$version"
+
+    val installer by UpdateInstaller.state.collectAsState()
+    val startUpdate = rememberUpdateStarter()
+    var automatic by remember { mutableStateOf(UpdateStore.autoUpdate(context)) }
 
     fun open(url: String) {
         runCatching {
             context.startActivity(
-                Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                Intent(Intent.ACTION_VIEW, url.toUri()).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             )
         }
     }
@@ -143,6 +160,35 @@ fun AboutScreen(onBack: () -> Unit) {
 
         AetherSectionHeader(stringResource(R.string.about_updates))
         AetherCard {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        stringResource(R.string.about_auto_update),
+                        style = AetherText.cardTitle,
+                        color = scheme.onSurface,
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        stringResource(R.string.about_auto_update_hint),
+                        style = AetherText.label,
+                        color = scheme.onSurfaceVariant,
+                    )
+                }
+                Switch(
+                    checked = automatic,
+                    onCheckedChange = {
+                        automatic = it
+                        UpdateStore.setAutoUpdate(context, it)
+                        // Turning it on should not wait for the next app launch.
+                        if (it) {
+                            UpdateStore.markChecking(context)
+                            UpdateScheduler.checkNow(context)
+                        }
+                    },
+                )
+            }
+
+            Spacer(Modifier.height(14.dp))
             when {
                 update != null -> {
                     Text(
@@ -151,13 +197,88 @@ fun AboutScreen(onBack: () -> Unit) {
                         color = Palette.Green,
                     )
                     Spacer(Modifier.height(10.dp))
-                    AetherPrimaryButton(
-                        text = stringResource(R.string.about_open_release),
-                        onClick = { open(update.releaseUrl.ifBlank { "$DEVELOPER_GITHUB/$" + "AetherShield/releases" }) },
-                    )
+                    if (!update.canInstall) {
+                        Text(
+                            stringResource(R.string.about_update_manual),
+                            style = AetherText.label,
+                            color = scheme.onSurfaceVariant,
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        AetherPrimaryButton(
+                            text = stringResource(R.string.about_open_release),
+                            onClick = { open(update.releaseUrl.ifBlank { RELEASE_URL }) },
+                        )
+                    } else {
+                        when (val install = installer) {
+                            is UpdateInstaller.State.Downloading -> {
+                                val fraction = install.fraction
+                                Text(
+                                    if (fraction != null) {
+                                        stringResource(
+                                            R.string.about_update_progress,
+                                            (fraction * 100).toInt(),
+                                        )
+                                    } else {
+                                        stringResource(R.string.about_update_downloading)
+                                    },
+                                    style = AetherText.body,
+                                    color = scheme.onSurfaceVariant,
+                                )
+                            }
+                            UpdateInstaller.State.Installing -> Text(
+                                stringResource(R.string.about_update_installing),
+                                style = AetherText.body,
+                                color = scheme.onSurfaceVariant,
+                            )
+                            UpdateInstaller.State.PermissionRequired -> {
+                                Text(
+                                    stringResource(R.string.about_update_permission),
+                                    style = AetherText.label,
+                                    color = scheme.error,
+                                )
+                                Spacer(Modifier.height(8.dp))
+                                AetherPrimaryButton(
+                                    text = stringResource(R.string.about_update_allow),
+                                    onClick = {
+                                        runCatching {
+                                            context.startActivity(
+                                                UpdateInstaller.permissionIntent(context)
+                                            )
+                                        }
+                                    },
+                                )
+                            }
+                            is UpdateInstaller.State.Failed -> {
+                                Text(
+                                    stringResource(R.string.about_update_failed, install.message),
+                                    style = AetherText.label,
+                                    color = scheme.error,
+                                )
+                                Spacer(Modifier.height(8.dp))
+                                AetherPrimaryButton(
+                                    text = stringResource(R.string.about_update_install),
+                                    onClick = { startUpdate(update) },
+                                )
+                            }
+                            UpdateInstaller.State.Idle -> AetherPrimaryButton(
+                                text = stringResource(R.string.about_update_install),
+                                onClick = { startUpdate(update) },
+                            )
+                        }
+                        TextButton(
+                            onClick = { open(update.releaseUrl.ifBlank { RELEASE_URL }) }
+                        ) {
+                            Text(stringResource(R.string.about_open_release))
+                        }
+                    }
                 }
+                checking -> Text(
+                    stringResource(R.string.about_checking),
+                    style = AetherText.body,
+                    color = scheme.onSurfaceVariant,
+                )
                 known != null -> Text(
-                    stringResource(R.string.about_up_to_date, known?.version.orEmpty()),
+                    stringResource(R.string.about_up_to_date, known.version),
                     style = AetherText.body,
                     color = scheme.onSurfaceVariant,
                 )
@@ -167,6 +288,21 @@ fun AboutScreen(onBack: () -> Unit) {
                     color = scheme.onSurfaceVariant,
                 )
             }
+            if (!checking) {
+                error?.let {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        stringResource(R.string.about_check_failed, it),
+                        style = AetherText.label,
+                        color = scheme.error,
+                    )
+                    // GitHub may be unreachable or rate-limiting; the releases page is a
+                    // working fallback that does not depend on the API answer.
+                    TextButton(onClick = { open(RELEASE_URL) }) {
+                        Text(stringResource(R.string.about_open_release))
+                    }
+                }
+            }
             Spacer(Modifier.height(10.dp))
             Text(
                 stringResource(R.string.about_check_hint),
@@ -175,30 +311,33 @@ fun AboutScreen(onBack: () -> Unit) {
             )
             Spacer(Modifier.height(8.dp))
             AetherPrimaryButton(
-                text = stringResource(R.string.about_check_now),
-                onClick = { UpdateScheduler.checkNow(context) },
+                text = stringResource(if (checking) R.string.about_checking else R.string.about_check_now),
+                enabled = !checking,
+                onClick = {
+                    UpdateStore.markChecking(context)
+                    UpdateScheduler.checkNow(context)
+                },
             )
         }
 
-        AetherCard {
-            Text(
-                stringResource(R.string.about_license_note),
-                style = AetherText.body,
-                color = scheme.onSurfaceVariant,
-            )
-            Spacer(Modifier.height(8.dp))
-            Text(
-                stringResource(R.string.about_privacy),
-                style = AetherText.body,
-                color = scheme.onSurfaceVariant,
-            )
-            Spacer(Modifier.height(8.dp))
-            Text(
-                stringResource(R.string.about_copyright),
-                style = AetherText.label,
-                color = scheme.onSurfaceVariant,
-            )
+        AetherSectionHeader(stringResource(R.string.about_license))
+        AetherCard(contentPadding = 0.dp) {
+            LinkRow(stringResource(R.string.about_license), LICENSE_URL) { open(LICENSE_URL) }
+            LinkRow(stringResource(R.string.about_source), sourceUrl) { open(sourceUrl) }
+            LinkRow(stringResource(R.string.about_privacy_policy), PRIVACY_URL) { open(PRIVACY_URL) }
         }
+        Text(
+            stringResource(R.string.about_license_note) + " " + stringResource(R.string.about_privacy),
+            style = AetherText.label,
+            color = scheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 4.dp),
+        )
+        Text(
+            stringResource(R.string.about_copyright),
+            style = AetherText.label,
+            color = scheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 4.dp),
+        )
     }
 }
 
@@ -240,12 +379,14 @@ private fun InfoLine(label: String, value: String) {
 @Composable
 fun AetherBackButton(onBack: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
+    val description = stringResource(R.string.cd_back)
     Box(
         Modifier
-            .size(40.dp)
+            .size(48.dp)
             .clip(RoundedCornerShape(Radius.icon))
             .background(scheme.surfaceContainer)
-            .clickable(onClick = onBack),
+            .semantics { contentDescription = description }
+            .clickable(role = Role.Button, onClick = onBack),
         contentAlignment = Alignment.Center,
     ) {
         Text("\u2039", style = AetherText.status.copy(fontSize = 26.sp), color = scheme.onSurface)

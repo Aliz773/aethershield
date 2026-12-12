@@ -112,6 +112,37 @@ class HttpProxyRequestTest {
         assertNull(HttpProxyRequest.parse("garbage"))
         assertNull(HttpProxyRequest.parse(head("CONNECT")))
     }
+
+    @Test
+    fun bracketedIpv6KeepsItsAddressAndPort() {
+        val parsed = requireNotNull(
+            HttpProxyRequest.parse(head("CONNECT [2001:db8::1]:8443 HTTP/1.1"))
+        )
+        assertEquals("2001:db8::1", parsed.host)
+        assertEquals(8443, parsed.port)
+
+        val loopback = requireNotNull(HttpProxyRequest.parse(head("CONNECT [::1]:8080 HTTP/1.1")))
+        assertEquals("::1", loopback.host)
+        assertEquals(8080, loopback.port)
+    }
+
+    @Test
+    fun bracketedIpv6WithoutAPortUsesTheDefault() {
+        val parsed = requireNotNull(HttpProxyRequest.parse(head("CONNECT [2001:db8::1] HTTP/1.1")))
+        assertEquals("2001:db8::1", parsed.host)
+        assertEquals(443, parsed.port)
+    }
+
+    @Test
+    fun invalidPortsAndMalformedBracketsAreRejected() {
+        assertNull(HttpProxyRequest.parse(head("CONNECT example.com:0 HTTP/1.1")))
+        assertNull(HttpProxyRequest.parse(head("CONNECT example.com:70000 HTTP/1.1")))
+        assertNull(HttpProxyRequest.parse(head("CONNECT example.com:-1 HTTP/1.1")))
+        assertNull(HttpProxyRequest.parse(head("CONNECT [2001:db8::1 HTTP/1.1")))
+        assertNull(HttpProxyRequest.parse(head("CONNECT [2001:db8::1]junk HTTP/1.1")))
+        // An unbracketed IPv6 literal is genuinely ambiguous with the port separator.
+        assertNull(HttpProxyRequest.parse(head("CONNECT 2001:db8::1 HTTP/1.1")))
+    }
 }
 
 class DeviceNameTest {

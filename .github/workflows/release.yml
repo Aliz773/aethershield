@@ -5,8 +5,16 @@ on:
     types: [ published ]
   workflow_dispatch:
 
+# Building and publishing a release is a single-owner operation: two runs must never race to
+# upload different APKs under the same tag.
+concurrency:
+  group: release-${{ github.event.release.tag_name || github.ref }}
+  cancel-in-progress: false
+
 permissions:
   contents: write
+  id-token: write
+  attestations: write
 
 jobs:
   release:
@@ -14,7 +22,11 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          # The provenance note points at the exact commit that was built.
+          fetch-depth: 0
 
+      # The daemon JVM is pinned to Java 25 in gradle/gradle-daemon-jvm.properties.
       - name: Set up JDK
         uses: actions/setup-java@v4
         with:
@@ -33,6 +45,7 @@ jobs:
           "$SDKM" "platform-tools" || true
           "$SDKM" "build-tools;36.0.0" || true
           "$SDKM" "platforms;android-37" || echo "platform 37 not offered by the repository yet"
+          echo "AETHER_BUILD_TOOLS=$SDK/build-tools/36.0.0" >> "$GITHUB_ENV"
 
       - name: Make gradlew executable
         run: chmod +x ./gradlew
@@ -40,12 +53,28 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Unit tests
-        run: ./gradlew testDebugUnitTest --console=plain
+      # This is the release workflow: without a complete signing key there is nothing safe to
+      # publish. It fails here instead of producing an unsigned APK that a user might install.
+      - name: Require production signing secrets
+        env:
+          KEYSTORE_BASE64: ${{ secrets.AETHER_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.AETHER_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.AETHER_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.AETHER_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          missing=()
+          for name in KEYSTORE_BASE64 KEYSTORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
+            if [ -z "${!name:-}" ]; then missing+=("$name"); fi
+          done
+          if [ "${#missing[@]}" -ne 0 ]; then
+            echo "::error::Release signing is not configured; refusing to build or publish. Missing: ${missing[*]}"
+            exit 1
+          fi
+          echo "All four signing secrets are present."
 
       # The keystore lives base64-encoded in a repository secret, is written to the runner's
-      # temp dir, used, and removed at the end. Secrets are never referenced from an "if"
-      # condition (GitHub does not allow that) and never printed.
+      # temp dir, used, and removed at the end. Secrets are never printed.
       - name: Stage the signing key
         env:
           KEYSTORE_BASE64: ${{ secrets.AETHER_KEYSTORE_BASE64 }}
@@ -53,37 +82,117 @@ jobs:
           KEY_ALIAS: ${{ secrets.AETHER_KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.AETHER_KEY_PASSWORD }}
         run: |
-          set -e
-          if [ -z "${KEYSTORE_BASE64:-}" ]; then
-            echo "No signing key configured; the release build will stay unsigned."
-            exit 0
+          set -euo pipefail
+          KEYSTORE="$RUNNER_TEMP/aether.jks"
+          printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$KEYSTORE"
+          # A truncated or wrong keystore must fail now, not halfway through the build.
+          keytool -list -keystore "$KEYSTORE" -alias "$KEY_ALIAS" -storepass "$KEYSTORE_PASSWORD" > /dev/null
+          fingerprint="$(keytool -list -v -keystore "$KEYSTORE" -alias "$KEY_ALIAS" \
+            -storepass "$KEYSTORE_PASSWORD" \
+            | sed -n 's/^[[:space:]]*SHA256: //p' | head -1 \
+            | tr -d ':' | tr '[:upper:]' '[:lower:]')"
+          if [ -z "$fingerprint" ]; then
+            echo "::error::Could not read the signing certificate fingerprint"
+            exit 1
           fi
-          echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/aether.jks"
           {
-            echo "AETHER_KEYSTORE_PATH=$RUNNER_TEMP/aether.jks"
-            echo "AETHER_KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD"
-            echo "AETHER_KEY_ALIAS=$KEY_ALIAS"
-            echo "AETHER_KEY_PASSWORD=$KEY_PASSWORD"
+            echo "AETHER_KEYSTORE_PATH=$KEYSTORE"
+            printf 'AETHER_KEYSTORE_PASSWORD=%s\n' "$KEYSTORE_PASSWORD"
+            printf 'AETHER_KEY_ALIAS=%s\n' "$KEY_ALIAS"
+            printf 'AETHER_KEY_PASSWORD=%s\n' "$KEY_PASSWORD"
+            echo "EXPECTED_CERT_SHA256=$fingerprint"
           } >> "$GITHUB_ENV"
           echo "Signing key staged for this run."
 
-      - name: Build release APKs
+      - name: Unit tests and lint
+        run: ./gradlew testDebugUnitTest lintDebug --console=plain
+
+      - name: Build signed release APKs
         run: ./gradlew assembleRelease --console=plain
 
-      - name: Collect artifacts and checksums
+      # Every assertion below is about the bytes a user will install, not about "the build
+      # succeeded". Any failure stops before the upload step.
+      - name: Verify and collect the release artifacts
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
         run: |
           set -euo pipefail
-          version="${{ github.event.release.tag_name }}"
-          [ -z "$version" ] && version="dev"
-          mkdir -p dist
-          for f in app/build/outputs/apk/release/*.apk; do
-            base=$(basename "$f" .apk)
-            cp "$f" "dist/AetherShield-${version}-${base}.apk"
+          BT="${AETHER_BUILD_TOOLS:?build tools were not configured}"
+          APKSIGNER="$BT/apksigner"
+          ZIPALIGN="$BT/zipalign"
+          AAPT="$BT/aapt"
+          VERSION="${RELEASE_TAG:-manual-${GITHUB_RUN_NUMBER}}"
+
+          rm -rf dist verify
+          mkdir -p dist verify
+          count=0
+          for apk in app/build/outputs/apk/release/*.apk; do
+            [ -e "$apk" ] || { echo "::error::No release APK was produced"; exit 1; }
+            base="$(basename "$apk" .apk)"
+            case "$base" in
+              app-arm64-v8a-release) abi=arm64-v8a ;;
+              app-armeabi-v7a-release) abi=armeabi-v7a ;;
+              app-universal-release) abi=universal ;;
+              *) echo "::error::Unexpected release artifact: $base"; exit 1 ;;
+            esac
+
+            "$APKSIGNER" verify --print-certs "$apk" > "verify/$abi.certs"
+            if grep -qi 'CN=Android Debug' "verify/$abi.certs"; then
+              echo "::error::$base is signed with the Android debug key"; exit 1
+            fi
+            actual="$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' "verify/$abi.certs" \
+              | head -1 | tr -d ':' | tr '[:upper:]' '[:lower:]')"
+            if [ "$actual" != "$EXPECTED_CERT_SHA256" ]; then
+              echo "::error::$base is signed by the wrong certificate"
+              echo "expected $EXPECTED_CERT_SHA256, got ${actual:-<none>}"
+              exit 1
+            fi
+
+            if "$AAPT" dump badging "$apk" | grep -q 'application-debuggable'; then
+              echo "::error::$base has android:debuggable=true"; exit 1
+            fi
+
+            # 16 KB page compatibility is mandatory for Android 15+ devices.
+            "$ZIPALIGN" -c -P 16 -v 4 "$apk" > "verify/$abi.zipalign"
+
+            # R8 must not remove UpdateCheckWorker.doWork(); the URL is the other half of the
+            # update path and proves the code was not reduced to an empty class.
+            rm -rf verify/dex && mkdir -p verify/dex
+            unzip -q "$apk" 'classes*.dex' -d verify/dex
+            if ! grep -aq 'UpdateCheckWorker' verify/dex/*.dex; then
+              echo "::error::$base lost UpdateCheckWorker during R8"; exit 1
+            fi
+            if ! grep -aq 'doWork' verify/dex/*.dex; then
+              echo "::error::$base lost UpdateCheckWorker.doWork() during R8"; exit 1
+            fi
+            if ! grep -aq 'api.github.com' verify/dex/*.dex; then
+              echo "::error::$base lost the GitHub update endpoint during R8"; exit 1
+            fi
+
+            # No x86_64 (or any other) native library may sneak back into a published APK.
+            bad_abis="$(unzip -Z1 "$apk" | sed -n 's#^lib/\([^/]*\)/.*#\1#p' | sort -u \
+              | grep -vE '^(arm64-v8a|armeabi-v7a)$' || true)"
+            if [ -n "$bad_abis" ]; then
+              echo "::error::$base contains unsupported ABIs: $bad_abis"; exit 1
+            fi
+
+            cp "$apk" "dist/AetherShield-${VERSION}-${abi}.apk"
+            count=$((count + 1))
           done
+          if [ "$count" -ne 3 ]; then
+            echo "::error::Expected 3 APKs (arm64, armeabi-v7a, universal), got $count"; exit 1
+          fi
           (cd dist && sha256sum ./*.apk > SHA256SUMS.txt)
+          cat dist/SHA256SUMS.txt
           ls -la dist
 
-      - name: Upload to the release
+      - name: Attest build provenance
+        if: github.event_name == 'release'
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: 'dist/*.apk'
+
+      - name: Publish the release assets
         if: github.event_name == 'release'
         uses: softprops/action-gh-release@v2
         with:
@@ -91,13 +200,32 @@ jobs:
             dist/*.apk
             dist/SHA256SUMS.txt
           fail_on_unmatched_files: true
+          append_body: true
+          body: |
+            ### Build provenance
+
+            - Source for this build: ${{ github.server_url }}/${{ github.repository }}/tree/${{ github.sha }}
+            - Built by workflow run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+            - Signing certificate SHA-256: `${{ env.EXPECTED_CERT_SHA256 }}`
+            - Every APK in this release is signed with the project key, is not debuggable, and
+              passes the 16 KB page-alignment check. `SHA256SUMS.txt` covers exactly these files.
+            - Verify with `apksigner verify --print-certs <file>.apk` and
+              `sha256sum -c SHA256SUMS.txt`.
 
       - name: Keep the APKs as workflow artifacts too
         uses: actions/upload-artifact@v4
         with:
-          name: release-apks
+          name: release-apks-${{ github.run_number }}
           path: dist/*
           if-no-files-found: error
+
+      - name: Upload verification logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-verification-${{ github.run_number }}
+          path: verify/*
+          if-no-files-found: ignore
 
       - name: Remove the decoded key
         if: always()

@@ -16,7 +16,8 @@ class AetherArgsTest {
         port: Int = 19_000,
         layerPort: Int = 19_001,
         psiphon: String? = null,
-    ): List<String> = AetherArgs.build(settings, port, layerPort, psiphon)
+        nativeLibDir: String? = null,
+    ): List<String> = AetherArgs.build(settings, port, layerPort, psiphon, nativeLibDir)
 
     private fun List<String>.valueOf(flag: String): String {
         val i = indexOf(flag)
@@ -151,6 +152,24 @@ class AetherArgsTest {
             a.contains("--tor-reverse"))
         assertEquals("the layered exit must be named, not guessed",
             "127.0.0.1:19001", a.valueOf("--tor-bind"))
+    }
+
+    @Test
+    fun theNativeLibraryDirectoryIsWhereLyrebirdIsFound() {
+        val a = args(VpnSettings(mode = TunnelMode.MASQUE_TOR), nativeLibDir = "/data/app/lib")
+
+        assertEquals("/data/app/lib", a.valueOf("--native-lib-dir"))
+    }
+
+    @Test
+    fun aTransportChoiceSurvivesASwitchToWireGuardWithoutBecomingAFlag() {
+        val a = args(
+            VpnSettings(mode = TunnelMode.WIREGUARD, transport = Transport.HTTP2_TCP)
+        )
+
+        assertTrue(a.contains("--wg"))
+        assertFalse("WireGuard has no MASQUE transport", a.contains("--h2"))
+        assertFalse(a.contains("--h3"))
     }
 
     @Test

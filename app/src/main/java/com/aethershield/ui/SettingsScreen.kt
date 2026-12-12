@@ -25,6 +25,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -63,6 +64,8 @@ class SettingsViewModel(private val repo: SettingsRepository) : ViewModel() {
         repo.settings.stateIn(viewModelScope, SharingStarted.Eagerly, VpnSettings())
     val themeMode: StateFlow<ThemeMode> =
         repo.themeMode.stateIn(viewModelScope, SharingStarted.Eagerly, ThemeMode.SYSTEM)
+    val bypassPackages: StateFlow<Set<String>> =
+        repo.bypassPackages.stateIn(viewModelScope, SharingStarted.Eagerly, emptySet())
 
     fun setTheme(v: ThemeMode) { viewModelScope.launch { repo.setTheme(v) } }
     fun setMode(v: TunnelMode) { viewModelScope.launch { repo.setMode(v) } }
@@ -80,12 +83,14 @@ class SettingsViewModel(private val repo: SettingsRepository) : ViewModel() {
 @Composable
 fun SettingsScreen(
     onOpenSharing: () -> Unit,
+    onOpenBypass: () -> Unit,
     onOpenLogs: () -> Unit,
     onOpenAbout: () -> Unit,
     vm: SettingsViewModel = viewModel(factory = SettingsViewModel.Factory),
 ) {
     val settings by vm.settings.collectAsState()
     val theme by vm.themeMode.collectAsState()
+    val bypass by vm.bypassPackages.collectAsState()
     val state by AppContainer.connection.state.collectAsState()
     val scheme = MaterialTheme.colorScheme
     val locked = !state.isIdle
@@ -166,6 +171,15 @@ fun SettingsScreen(
                 title = stringResource(R.string.settings_noize),
                 description = stringResource(settings.noize.labelRes()),
                 onClick = { if (!locked) dialog = "noize" },
+            )
+            AetherSettingRow(
+                title = stringResource(R.string.settings_bypass),
+                description = if (bypass.isEmpty()) {
+                    stringResource(R.string.bypass_off)
+                } else {
+                    pluralStringResource(R.plurals.bypass_count, bypass.size, bypass.size)
+                },
+                onClick = onOpenBypass,
             )
         }
 

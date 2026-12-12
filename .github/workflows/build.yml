@@ -37,6 +37,7 @@ jobs:
           "$SDKM" "platform-tools" || true
           "$SDKM" "build-tools;36.0.0" || true
           "$SDKM" "platforms;android-37" || echo "platform 37 not offered by the repository yet"
+          echo "AETHER_BUILD_TOOLS=$SDK/build-tools/36.0.0" >> "$GITHUB_ENV"
 
       # The executable bit does not survive a Windows checkout, so set it here.
       - name: Make gradlew executable
@@ -48,8 +49,71 @@ jobs:
       - name: Unit tests
         run: ./gradlew testDebugUnitTest --console=plain
 
+      # Lint is a gate, not a report: abortOnError is also set in app/build.gradle.kts.
+      - name: Lint
+        run: ./gradlew lintDebug --console=plain
+
       - name: Build debug APKs
         run: ./gradlew assembleDebug --console=plain
+
+      # Compiles the on-device smoke tests even though this workflow has no emulator. They are
+      # run manually (or by a device farm) with `connectedDebugAndroidTest`.
+      - name: Compile instrumentation tests
+        run: ./gradlew assembleDebugAndroidTest --console=plain
+
+      # Release is unsigned here on purpose: signing secrets belong to the release workflow
+      # only. This still verifies everything that does not need the key, so a broken R8 rule
+      # or a stray x86_64 library fails on every pull request, not at publish time.
+      - name: Build unsigned release for verification
+        run: ./gradlew assembleRelease --console=plain
+
+      - name: Verify release hardening
+        run: |
+          set -euo pipefail
+          BT="${AETHER_BUILD_TOOLS:?build tools were not configured}"
+          ZIPALIGN="$BT/zipalign"
+          AAPT="$BT/aapt"
+          count=0
+          for apk in app/build/outputs/apk/release/*.apk; do
+            [ -e "$apk" ] || { echo "::error::No release APK was produced"; exit 1; }
+            base="$(basename "$apk")"
+
+            # CI never has signing secrets, so this must be unsigned. If it suddenly verifies,
+            # a debug signing config has leaked into the release build.
+            if "$BT/apksigner" verify "$apk" > /dev/null 2>&1; then
+              echo "::error::$base is signed in CI without the release secrets"; exit 1
+            fi
+
+            if "$AAPT" dump badging "$apk" | grep -q 'application-debuggable'; then
+              echo "::error::$base has android:debuggable=true"; exit 1
+            fi
+
+            "$ZIPALIGN" -c -P 16 -v 4 "$apk" > /dev/null
+
+            rm -rf verify-dex && mkdir -p verify-dex
+            unzip -q "$apk" 'classes*.dex' -d verify-dex
+            grep -aq 'UpdateCheckWorker' verify-dex/*.dex
+            grep -aq 'doWork' verify-dex/*.dex
+            grep -aq 'api.github.com' verify-dex/*.dex
+
+            bad_abis="$(unzip -Z1 "$apk" | sed -n 's#^lib/\([^/]*\)/.*#\1#p' | sort -u \
+              | grep -vE '^(arm64-v8a|armeabi-v7a)$' || true)"
+            if [ -n "$bad_abis" ]; then
+              echo "::error::$base contains unsupported ABIs: $bad_abis"; exit 1
+            fi
+            count=$((count + 1))
+          done
+          if [ "$count" -ne 3 ]; then
+            echo "::error::Expected 3 release APKs, got $count"; exit 1
+          fi
+
+      # Submits the resolved dependency graph to GitHub, which powers Dependabot alerts and the
+      # repository SBOM. Pull requests do not get a write token.
+      - name: Submit dependency graph
+        if: github.event_name != 'pull_request'
+        uses: gradle/actions/dependency-submission@v4
+        with:
+          additional-arguments: --no-configuration-cache
 
       - name: Upload APKs
         uses: actions/upload-artifact@v4
@@ -64,4 +128,12 @@ jobs:
         with:
           name: test-report
           path: app/build/reports/tests/testDebugUnitTest
+          if-no-files-found: ignore
+
+      - name: Upload lint report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lint-report
+          path: app/build/reports/lint-results-debug.html
           if-no-files-found: ignore

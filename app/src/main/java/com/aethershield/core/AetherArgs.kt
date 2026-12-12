@@ -5,7 +5,7 @@ package com.aethershield.core
  *
  * Kept pure and out of the engine so the flags can be asserted in a JVM test instead of
  * being discovered on a phone. Every flag here comes from the embedded `--help` of the
- * shipped v2.4.0 binary; none of them makes the core ask a question on stdin.
+ * shipped v2.5.0 binary; none of them makes the core ask a question on stdin.
  */
 object AetherArgs {
 
@@ -16,12 +16,15 @@ object AetherArgs {
      * @param layerPort the second listener that `--tor` / `--psiphon` opens; unused when the
      *   mode carries no layer.
      * @param psiphonBinary where `psiphon-tunnel-core` was found, when the mode needs it.
+     * @param nativeLibDir Android's extracted native library directory. Aether 2.5.0 looks
+     *   there for `liblyrebird.so` (the Tor pluggable transport) before trying writable paths.
      */
     fun build(
         settings: VpnSettings,
         port: Int,
         layerPort: Int = 0,
         psiphonBinary: String? = null,
+        nativeLibDir: String? = null,
     ): List<String> = buildList {
         val mode = settings.mode
         require(mode != TunnelMode.SMART) { "Smart must be resolved to a concrete mode first" }
@@ -47,6 +50,7 @@ object AetherArgs {
         if (mode.needsPsiphonBinary && psiphonBinary != null) {
             addAll(listOf("--psiphon-bin", psiphonBinary))
         }
+        nativeLibDir?.let { addAll(listOf("--native-lib-dir", it)) }
         // Only Psiphon has selectable egress regions; a WARP exit is whatever edge the scan
         // landed on, and `--exit-loc` (a reject filter, not a picker) proved useless in practice.
         if (mode.hasSelectableCountry) {

@@ -4,7 +4,12 @@ sealed interface ConnectionState {
     data object Disconnected : ConnectionState
     data object Preparing : ConnectionState
     data object Connecting : ConnectionState
-    data class Connected(val sinceMillis: Long) : ConnectionState
+    /**
+     * [sinceElapsedRealtime] is a `SystemClock.elapsedRealtime()` value, not a wall clock:
+     * it is immune to the user or NTP changing the device time, and it is the base an
+     * Android `Chronometer` expects.
+     */
+    data class Connected(val sinceElapsedRealtime: Long) : ConnectionState
     data object Reconnecting : ConnectionState
     data object Disconnecting : ConnectionState
     data class Error(val message: String) : ConnectionState
@@ -28,7 +33,7 @@ enum class Layer(val flag: String?, val bindFlag: String?) {
 }
 
 /**
- * Every mode the shipped v2.4.0 binary can actually run, named the way the other Aether GUIs
+ * Every mode the shipped v2.5.0 binary can actually run, named the way the other Aether GUIs
  * name them: a protocol (MASQUE / WireGuard / gool / MIM) optionally carrying tor or psiphon.
  *
  * [SMART] is not a flag set: it walks [SmartPlan.order] until something connects.
@@ -67,7 +72,7 @@ val TunnelMode.slowStart: Boolean
 val TunnelMode.mayUseMasque: Boolean
     get() = usesMasque || this == TunnelMode.SMART
 
-/** Psiphon shells out to a binary this app does not ship; the engine fails fast and says so. */
+/** Psiphon modes execute the bundled `libpsiphon-tunnel-core.so`; the engine fails fast if it is absent. */
 val TunnelMode.needsPsiphonBinary: Boolean
     get() = layer == Layer.PSIPHON
 
@@ -138,15 +143,39 @@ data class VpnSettings(
     /** ISO-3166 alpha-2 egress region for `--psiphon-region`, or null for "let Psiphon pick". */
     val psiphonRegion: String? = null,
 ) {
-    /** Returns an error message, or null when the combination is valid. */
+    /**
+     * Returns an error message, or null when the combination is valid.
+     *
+     * Transport is deliberately not validated against the mode: it is only emitted for a
+     * MASQUE-based mode, and keeping the user's choice while they briefly select WireGuard means
+     * switching back does not silently reset HTTP/2 to HTTP/3.
+     */
     fun validate(): String? = when {
-        transport == Transport.HTTP2_TCP && !mode.usesMasque ->
-            "HTTP/2 transport is only valid for MASQUE-based modes"
         // Psiphon only serves a fixed set of exits; asking for another one loops forever.
         mode.hasSelectableCountry && psiphonRegion != null && !PsiphonCountries.supports(psiphonRegion) ->
             "Psiphon has no exit in ${psiphonRegion.uppercase()}"
         else -> null
     }
+}
+
+/**
+ * The defaults a brand-new install starts with, matching the Aether 2.5.0 core's own defaults
+ * except for Smart's transport: HTTP/2 is what gets through the filtered networks this app
+ * targets, while HTTP/3 is the core's plain-MASQUE default.
+ *
+ * [VpnSettings] itself keeps the pre-1.4 fallbacks on purpose. An upgraded installation whose
+ * user never touched a setting must keep behaving exactly as before; only
+ * [com.aethershield.data.SettingsRepository] decides whether these values are seeded.
+ */
+object FirstInstallDefaults {
+    val settings: VpnSettings = VpnSettings(
+        mode = TunnelMode.SMART,
+        transport = Transport.HTTP2_TCP,
+        scan = ScanMode.BALANCED,
+        noize = NoizeProfile.AUTO,
+        ip = IpVersion.IPV4,
+        psiphonRegion = null,
+    )
 }
 
 /**
