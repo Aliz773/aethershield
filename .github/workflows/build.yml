@@ -111,6 +111,9 @@ jobs:
       # repository SBOM. Pull requests do not get a write token.
       - name: Submit dependency graph
         if: github.event_name != 'pull_request'
+        # Optional metadata. The workflow intentionally keeps a read-only token, so GitHub can
+        # reject the submission; that must not fail a build whose tests and APKs already passed.
+        continue-on-error: true
         uses: gradle/actions/dependency-submission@v4
         with:
           additional-arguments: --no-configuration-cache
