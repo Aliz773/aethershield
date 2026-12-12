@@ -257,11 +257,17 @@ class SharingServerTest {
             assertTrue(input.readFully(echoed))
             assertEquals("hello", String(echoed))
 
+            // The client can read the echo before the relay has finished incrementing its
+            // counters; CI scheduling makes that window easy to hit.
+            waitFor("bytes are counted") {
+                val client = sharing.snapshot().clients.singleOrNull()
+                client != null && client.upBytes >= 5 && client.downBytes >= 5
+            }
+
             val clients = sharing.snapshot().clients
             assertEquals(1, clients.size)
             assertEquals("SOCKS5", clients[0].protocol)
             assertEquals(ClientOs.UNKNOWN, clients[0].os)
-            assertTrue("bytes are counted", clients[0].upBytes >= 5 && clients[0].downBytes >= 5)
         }
     }
 
@@ -360,7 +366,16 @@ class SharingServerTest {
         assertTrue("not running after stop", !sharing.snapshot().running)
         assertFalse("SOCKS5 protection is off after stop", sharing.snapshot().socksAuth)
         assertNull("the token must be forgotten", sharing.snapshot().token)
-        val refused = runCatching { Socket("127.0.0.1", port).close() }.isFailure
+
+        // close() is synchronous, but the OS can take a moment to stop completing a connect
+        // that raced with it. Retry briefly instead of assuming the very next connect fails.
+        var refused = false
+        val deadline = System.currentTimeMillis() + 5_000
+        while (System.currentTimeMillis() < deadline) {
+            refused = runCatching { Socket("127.0.0.1", port).close() }.isFailure
+            if (refused) break
+            Thread.sleep(25)
+        }
         assertTrue("the port must stop accepting", refused)
     }
 
