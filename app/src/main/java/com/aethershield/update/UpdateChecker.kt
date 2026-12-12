@@ -28,7 +28,7 @@ object UpdateChecker {
             ?.takeIf { it.canInstall && VersionMath.isNewer(it.version, installed) }
 
         if (cachedUpdate != null &&
-            System.currentTimeMillis() - cached!!.checkedAt < launchFreshnessMs
+            System.currentTimeMillis() - (cached?.checkedAt ?: 0L) < launchFreshnessMs
         ) {
             return cachedUpdate
         }

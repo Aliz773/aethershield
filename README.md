@@ -157,6 +157,10 @@ APKs are attached to [GitHub Releases](https://github.com/Aliz773/aethershield/r
 | `AetherShield-v1.4-arm64-v8a.apk` | almost every modern phone |
 | `AetherShield-v1.4-armeabi-v7a.apk` | older 32-bit ARM phones |
 
+> **Do not install the older v1.3 assets.** They were published before production signing was
+> enforced and are signed with the debug key. Only releases built by the current workflow
+> (v1.4 and later) are production-signed.
+
 Every release asset is signed with the project key (never the Android debug key), is not
 debuggable, and passes the 16 KB page-alignment check. `SHA256SUMS.txt` covers exactly the APKs
 in that release.

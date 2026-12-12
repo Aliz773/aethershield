@@ -124,7 +124,7 @@
     <string name="about_auto_update">به‌روزرسانی خودکار</string>
     <string name="about_auto_update_hint">وقتی اپ باز می‌شود گیت‌هاب را بررسی کن و نسخهٔ جدید را پیشنهاد بده. نصب همیشه با تأیید اندروید انجام می‌شود.</string>
     <string name="about_update_install">دانلود و نصب</string>
-    <string name="about_update_manual">این نسخه SHA-256 ندارد؛ اپ آن را خودکار نصب نمی‌کند. برای دانلود، صفحهٔ انتشار را باز کن.</string>
+    <string name="about_update_manual">این نسخه برای نصب خودکار روی این دستگاه در دسترس نیست. برای دانلود، صفحهٔ انتشار را باز کن.</string>
     <string name="about_update_downloading">در حال دانلود به‌روزرسانی…</string>
     <string name="about_update_progress">در حال دانلود به‌روزرسانی… %1$d٪</string>
     <string name="about_update_installing">در انتظار نصب‌کنندهٔ اندروید…</string>

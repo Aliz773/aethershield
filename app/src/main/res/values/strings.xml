@@ -124,7 +124,7 @@
     <string name="about_auto_update">Automatic updates</string>
     <string name="about_auto_update_hint">Check GitHub when the app opens and offer a newer release. Android always asks before anything is installed.</string>
     <string name="about_update_install">Download and install</string>
-    <string name="about_update_manual">This release has no SHA-256 digest, so the app will not install it automatically. Open the release page to download it.</string>
+    <string name="about_update_manual">This release is not available for automatic install on this device. Open the release page to download it.</string>
     <string name="about_update_downloading">Downloading update…</string>
     <string name="about_update_progress">Downloading update… %1$d%%</string>
     <string name="about_update_installing">Waiting for Android’s installer…</string>

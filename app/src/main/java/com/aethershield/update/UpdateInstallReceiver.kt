@@ -25,7 +25,14 @@ class UpdateInstallReceiver : BroadcastReceiver() {
                 @Suppress("DEPRECATION")
                 intent.getParcelableExtra(Intent.EXTRA_INTENT) as? Intent
             }
-            confirm?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            if (confirm == null) {
+                UpdateInstaller.onInstallStatus(
+                    PackageInstaller.STATUS_FAILURE,
+                    "Android did not provide an install screen",
+                )
+                return
+            }
+            confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             runCatching { context.startActivity(confirm) }
                 .onFailure {
                     UpdateInstaller.onInstallStatus(
