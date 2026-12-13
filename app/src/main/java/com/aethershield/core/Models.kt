@@ -220,13 +220,28 @@ data class ZeroTrustSettings(
         fun normalizeTeam(raw: String?): String? {
             var value = raw?.trim()?.lowercase().orEmpty()
             if (value.isEmpty()) return null
-            value = value.removePrefix("https://").removePrefix("http://")
-            value = value.substringBefore('/').trimEnd('/')
-            value = value.removeSuffix(".cloudflareaccess.com").trimEnd('.')
+            for (prefix in listOf("https://", "http://")) {
+                if (value.startsWith(prefix)) {
+                    value = value.removePrefix(prefix)
+                    break
+                }
+            }
+            value = value.trimEnd('/')
+            value = value.substringBefore('/')
+            // The core strips its team suffix even without a leading dot, so mirror that
+            // exactly; anything it would reject must be rejected here, or the app shows a
+            // team that the core ignores and silently falls back to personal WARP.
+            if (value.endsWith(TEAM_SUFFIX)) {
+                value = value.removeSuffix(TEAM_SUFFIX).trimEnd('.')
+            }
             if (value.isEmpty()) return null
-            if (!value.all { it.isLetterOrDigit() || it == '-' || it == '_' }) return null
+            if (!value.all { it in 'a'..'z' || it in '0'..'9' || it == '-' || it == '_' }) {
+                return null
+            }
             return value
         }
+
+        private const val TEAM_SUFFIX = "cloudflareaccess.com"
     }
 }
 

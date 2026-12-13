@@ -27,7 +27,10 @@ class ZeroTrustSettingsTest {
         assertEquals("my-team", ZeroTrustSettings.normalizeTeam("my-team.cloudflareaccess.com"))
         assertEquals("a_b", ZeroTrustSettings.normalizeTeam("a_b"))
         assertEquals("a path is discarded", "acme", ZeroTrustSettings.normalizeTeam("acme/extra"))
+        assertEquals("acme", ZeroTrustSettings.normalizeTeam("acme.cloudflareaccess.com/"))
         assertNull(ZeroTrustSettings.normalizeTeam("bad team"))
+        assertNull("the core's team parser is ASCII-only", ZeroTrustSettings.normalizeTeam("تیم"))
+        assertNull(ZeroTrustSettings.normalizeTeam("acme.cloudflareaccess.com."))
     }
 
     @Test
