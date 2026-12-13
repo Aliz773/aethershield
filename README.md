@@ -158,9 +158,8 @@ hand over. The setting is stored but shown as inactive when the current mode can
 
 For **gool**, **Settings → Connection → gool exit country** selects the NAT64 country used for the
 inner WireGuard hop: Netherlands, Britain, Finland or the United States. **Automatic** lets the core
-choose or dial directly, and is the only value that combines with a foreign handshake by default.
-An explicit country also works with a foreign handshake — the handshake moves the outer hop and the
-NAT64 still determines the inner exit.
+choose or dial directly. An explicit country also works with a foreign handshake — the handshake
+moves the outer hop and the NAT64 still determines the inner exit.
 
 **Settings → Advanced → MASQUE server name (SNI)** accepts one domain name or a comma-separated
 list. It changes only the TLS server name; the HTTP authority stays `cloudflareaccess.com`. Leave
