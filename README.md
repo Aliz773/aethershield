@@ -36,6 +36,15 @@ understanding any of that.
   the tunnel, so the app never reports your home address.
 - **Psiphon country selection** — for the three `+ Psiphon` modes only, limited to the 26 regions
   Psiphon actually serves (see below).
+- **Foreign HTTP/3 handshake** — on MASQUE, gool and MIM over HTTP/3, the handshake can run through
+  Psiphon in another country. The QUIC connection then moves to your own line: the exit stays
+  abroad while the traffic goes direct. Requires IPv4 and one of the same Psiphon regions.
+- **gool exit country** — `--nat64` puts gool's inner WireGuard hop through the public NAT64 of the
+  Netherlands, Britain, Finland or the United States; **Automatic** lets the core rotate them.
+- **Custom MASQUE SNI** — one name or a comma-separated list for the TLS ClientHello of both
+  MASQUE carriers, or the core's automatic rotation.
+- **Cloudflare Zero Trust** — join an organization with a service token or an enrolment token,
+  optionally route HTTP/HTTPS through its Gateway, and keep the core's certificate pinning on.
 - **VPN sharing** — share the tunnel with the local network: an HTTP CONNECT proxy on **8080** and a
   SOCKS5 proxy on **1080**, bound only to the phone's Wi-Fi/hotspot address. The HTTP proxy is always
   open so Android's whole-device Wi-Fi proxy (IP and port only) works; the optional password protects
@@ -136,7 +145,47 @@ The larger per-session stack is the memory trade-off; there is no hidden connect
 AT, AU, BE, CA, CH, CZ, DE, DK, ES, FI, FR, GB, ID, IE, IN, IT, JP, LT, NL, NO, PL, RO, RS, SE, SG, US
 
 That is the complete list; anything else is rejected before the core is started, because a region
-Psiphon does not serve makes the tunnel fail and the app retry forever.
+Psiphon does not serve makes the tunnel fail and the app retry forever. The **Foreign handshake**
+picker uses the same list.
+
+### Foreign handshake, gool country and MASQUE SNI
+
+Open **Settings → Connection → Foreign handshake** to make the HTTP/3 handshake through Psiphon in
+a chosen country. It is offered only for MASQUE-carrying modes over HTTP/3 and IPv4; HTTP/2 moves
+the tunnel over TCP, which cannot change its address, and an IPv6-only scan has no IPv4 gateway to
+hand over. The setting is stored but shown as inactive when the current mode cannot use it, and
+**Automatic** clears it.
+
+For **gool**, **Settings → Connection → gool exit country** selects the NAT64 country used for the
+inner WireGuard hop: Netherlands, Britain, Finland or the United States. **Automatic** lets the core
+choose or dial directly, and is the only value that combines with a foreign handshake by default.
+An explicit country also works with a foreign handshake — the handshake moves the outer hop and the
+NAT64 still determines the inner exit.
+
+**Settings → Advanced → MASQUE server name (SNI)** accepts one domain name or a comma-separated
+list. It changes only the TLS server name; the HTTP authority stays `cloudflareaccess.com`. Leave
+it empty (or `auto`) for the core's rotating list. Entries must be ASCII domain names: IP
+addresses, empty items and `auto` inside a list are rejected before the core starts.
+
+### Cloudflare Zero Trust
+
+**Settings → Advanced → Zero Trust** enrols the device into an organization instead of personal
+WARP. Enter the team name (`acme` or `acme.cloudflareaccess.com`) and one headless sign-in method:
+
+| Method | What to enter | Notes |
+|---|---|---|
+| Service token | client ID and client secret | best for a phone; does not expire like a JWT |
+| Enrolment token | the JWT from `https://<team>.cloudflareaccess.com/warp` | expires; paste a fresh one when needed |
+
+The optional **Use the organization Gateway** switch adds `--gateway`, sending HTTP and HTTPS
+through the team's Gateway proxy so its filtering and logging apply; leave it off unless your
+administrator requires it. With a team, the MASQUE gateway certificate is held to Aether's pins
+(`--team` behaviour); the app never sets `AETHER_TLS_VERIFY=0`.
+
+Email one-time codes are not offered because the core asks for the code on stdin and an Android
+VPN has no terminal to answer on. Secrets are stored in app-private DataStore and passed to the
+core through `AETHER_ACCESS_CLIENT_ID` / `AETHER_ACCESS_CLIENT_SECRET` or `AETHER_ACCESS_TOKEN`,
+never on the command line. Android backup is disabled.
 
 ---
 
@@ -153,9 +202,9 @@ APKs are attached to [GitHub Releases](https://github.com/Aliz773/aethershield/r
 
 | Variant | Use |
 |---|---|
-| `AetherShield-v1.4-universal.apk` | works on every supported ABI; pick this if unsure |
-| `AetherShield-v1.4-arm64-v8a.apk` | almost every modern phone |
-| `AetherShield-v1.4-armeabi-v7a.apk` | older 32-bit ARM phones |
+| `AetherShield-v1.5-universal.apk` | works on every supported ABI; pick this if unsure |
+| `AetherShield-v1.5-arm64-v8a.apk` | almost every modern phone |
+| `AetherShield-v1.5-armeabi-v7a.apk` | older 32-bit ARM phones |
 
 > **Do not install the older v1.3 assets.** They were published before production signing was
 > enforced and are signed with the debug key. Only releases built by the current workflow
@@ -169,7 +218,7 @@ in that release.
 
 ```bash
 sha256sum -c SHA256SUMS.txt
-apksigner verify --print-certs AetherShield-v1.4-arm64-v8a.apk
+apksigner verify --print-certs AetherShield-v1.5-arm64-v8a.apk
 ```
 
 The certificate shown by `apksigner` must match the SHA-256 fingerprint in the release notes.
@@ -234,9 +283,11 @@ looks it up by name — `app/src/main/keepRules/rules.keep` enforces that under 
 - The five scan modes are unchanged (`--turbo`, `--balanced`, `--thorough`, `--verified`,
   `--ironclad`), and the scan setting is passed through exactly as before. The core's own default
   is now `--balanced`, so a fresh install starts there; an existing install keeps its saved mode.
-- New 2.5.0 flags such as `--nat64`, `--handshake-via`, `--opener` and multi-name `--masque-sni`
-  are left at the core's own defaults. The app does not expose a control that would silently
-  override the upstream tuning.
+- 2.5.0's user-facing network controls are wired through the app: `--handshake-via` (foreign
+  HTTP/3 handshake), `--nat64` (gool exit country), multi-name `--masque-sni`, and Zero Trust
+  (`--team` with a service token or enrolment token, plus optional `--gateway`). `--opener` stays
+  at the core's `auto` default, which is where the new STUN/QUIC-v2 opening lives; it is a
+  diagnostic knob rather than an everyday choice.
 - 2.5.0 treats `--protocol warp` as WireGuard; the app continues to pass `--wg`, which the 2.5.0
   binary still accepts.
 - The arm64 core is 16 KB-page aligned. `libpsiphon-tunnel-core.so` and `liblyrebird.so` in the

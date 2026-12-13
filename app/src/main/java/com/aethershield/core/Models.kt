@@ -83,6 +83,153 @@ val TunnelMode.needsPsiphonBinary: Boolean
 val TunnelMode.hasSelectableCountry: Boolean
     get() = layer == Layer.PSIPHON
 
+/** Modes whose outer hop is gool, the only ones where `--nat64` changes the exit country. */
+val TunnelMode.isGool: Boolean
+    get() = this == TunnelMode.GOOL ||
+        this == TunnelMode.GOOL_PSIPHON ||
+        this == TunnelMode.GOOL_TOR
+
+/**
+ * The country gool's inner WireGuard hop is dialled from (`--nat64`). Cloudflare puts the exit
+ * in that country's NAT64, so this is the user-facing "exit country" for gool.
+ */
+enum class Nat64Setting(val cliValue: String?, val countryCode: String?) {
+    /** Let the core pick one of the four countries, falling back to a direct dial. */
+    AUTO(null, null),
+    NETHERLANDS("NL", "NL"),
+    BRITAIN("GB", "GB"),
+    FINLAND("FI", "FI"),
+    UNITED_STATES("US", "US"),
+}
+
+/**
+ * `--masque-sni`: the TLS server name(s) put in the MASQUE ClientHello.
+ *
+ * [AUTO] means "send no flag", which keeps the core's rotating Cloudflare list. The value is
+ * always a comma-separated list of validated DNS names.
+ */
+object MasqueSni {
+
+    /** Returns null for "auto", otherwise a trimmed, de-duplicated, lower-case name list. */
+    fun normalize(raw: String?): String? {
+        val value = raw?.trim().orEmpty()
+        if (value.isEmpty() || value.equals("auto", ignoreCase = true)) return null
+        return value.split(',')
+            .map { it.trim().lowercase().removeSuffix(".") }
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .joinToString(",")
+    }
+
+    /** A human-readable problem, or null when the value is acceptable to the core. */
+    fun problem(raw: String?): String? {
+        val value = raw?.trim().orEmpty()
+        if (value.isEmpty() || value.equals("auto", ignoreCase = true)) return null
+        val parts = value.split(',')
+        if (parts.any { it.isBlank() }) return "The SNI list contains an empty name"
+        if (parts.any { it.trim().equals("auto", ignoreCase = true) }) {
+            return "Auto cannot be combined with explicit SNI names"
+        }
+        for (part in parts) {
+            val name = part.trim().removeSuffix(".")
+            if (!validDomain(name)) return "$part is not a domain name"
+        }
+        return null
+    }
+
+    /**
+     * Mirrors the core's `valid_domain`: ASCII labels of letters, digits, `-` and `_`, at most
+     * 253 bytes in total, and not an IP address. Anything the core's byte-oriented parser would
+     * reject must be rejected here too, or the tunnel stops at startup.
+     */
+    private fun validDomain(name: String): Boolean {
+        if (name.isEmpty() || name.length > 253) return false
+        if (name.parseIpv4OrIpv6()) return false
+        return name.split('.').all { label ->
+            label.isNotEmpty() && label.length <= 63 &&
+                label.all { c ->
+                    c in 'a'..'z' || c in 'A'..'Z' || c in '0'..'9' || c == '-' || c == '_'
+                }
+        }
+    }
+
+    private fun String.parseIpv4OrIpv6(): Boolean =
+        Regex("""^\d{1,3}(\.\d{1,3}){3}$""").matches(this) || contains(':')
+}
+
+/** How an organization's Zero Trust team is signed in to. */
+enum class ZeroTrustAuth { NONE, SERVICE_TOKEN, ACCESS_TOKEN }
+
+/**
+ * Cloudflare Zero Trust (WARP for organizations): `--team` plus one headless sign-in method.
+ *
+ * Email one-time codes are deliberately not offered here: the core asks for the code on stdin,
+ * and this app has no terminal to answer on. A service token is the stable choice for a phone;
+ * an existing enrolment JWT also works until it expires.
+ *
+ * Secrets are never put on the command line. [AetherArgs.environment] hands them to the child
+ * process through its environment instead.
+ */
+data class ZeroTrustSettings(
+    val team: String? = null,
+    val auth: ZeroTrustAuth = ZeroTrustAuth.NONE,
+    val clientId: String? = null,
+    val clientSecret: String? = null,
+    val accessToken: String? = null,
+    /** Send HTTP/HTTPS through the organization's Gateway proxy (off by default). */
+    val gateway: Boolean = false,
+) {
+    val enabled: Boolean get() = !team.isNullOrBlank()
+
+    /** A team name reduced to the form the core expects, or null when it is not usable. */
+    val normalizedTeam: String?
+        get() = normalizeTeam(team)
+
+    fun validate(): String? {
+        if (!enabled) {
+            return if (auth == ZeroTrustAuth.NONE) null else "Enter a Zero Trust team name"
+        }
+        val team = normalizedTeam ?: return "Enter a Zero Trust team name"
+        if (auth == ZeroTrustAuth.NONE) return "Choose how to sign in to team $team"
+        if (auth == ZeroTrustAuth.SERVICE_TOKEN) {
+            if (clientId.isNullOrBlank()) return "Enter the service token client ID"
+            if (clientSecret.isNullOrBlank()) return "Enter the service token client secret"
+        }
+        if (auth == ZeroTrustAuth.ACCESS_TOKEN && !looksLikeJwt(accessToken)) {
+            return "Enter a valid Zero Trust enrolment token"
+        }
+        if (listOf(team, clientId, clientSecret, accessToken).any { it?.any(Char::isISOControl) == true }) {
+            return "Zero Trust values cannot contain control characters"
+        }
+        return null
+    }
+
+    private fun looksLikeJwt(token: String?): Boolean {
+        val value = token?.trim().orEmpty()
+        if (value.length < 32) return false
+        val parts = value.split('.')
+        return parts.size == 3 && parts.all { it.isNotEmpty() } &&
+            value.all { it.isLetterOrDigit() || it == '.' || it == '-' || it == '_' }
+    }
+
+    companion object {
+        /**
+         * Accepts what a user copies from the dashboard: `acme`,
+         * `https://acme.cloudflareaccess.com/warp`, or the bare team domain.
+         */
+        fun normalizeTeam(raw: String?): String? {
+            var value = raw?.trim()?.lowercase().orEmpty()
+            if (value.isEmpty()) return null
+            value = value.removePrefix("https://").removePrefix("http://")
+            value = value.substringBefore('/').trimEnd('/')
+            value = value.removeSuffix(".cloudflareaccess.com").trimEnd('.')
+            if (value.isEmpty()) return null
+            if (!value.all { it.isLetterOrDigit() || it == '-' || it == '_' }) return null
+            return value
+        }
+    }
+}
+
 /**
  * What "Smart" tries, in order. It walks down the list until one protocol connects and then
  * sticks with that one for the rest of the session, so a reconnect does not start over.
@@ -142,7 +289,28 @@ data class VpnSettings(
     val ip: IpVersion = IpVersion.IPV4,
     /** ISO-3166 alpha-2 egress region for `--psiphon-region`, or null for "let Psiphon pick". */
     val psiphonRegion: String? = null,
+    /**
+     * ISO-3166 alpha-2 country for `--handshake-via`, or null for a local HTTP/3 handshake.
+     * The core starts Psiphon in that country, does the handshake there and then moves the
+     * connection to this line, so the exit stays foreign while the traffic goes direct.
+     * HTTP/3 and a MASQUE-carrying mode are required; IPv6-only scanning is not supported.
+     */
+    val handshakeVia: String? = null,
+    /** `--nat64` for gool modes; [Nat64Setting.AUTO] leaves the core's country rotation on. */
+    val nat64: Nat64Setting = Nat64Setting.AUTO,
+    /** `--masque-sni`: null for the core's automatic name rotation, else a validated name list. */
+    val masqueSni: String? = null,
+    /** Cloudflare Zero Trust team and headless sign-in; off by default. */
+    val zeroTrust: ZeroTrustSettings = ZeroTrustSettings(),
 ) {
+    /** Whether a foreign HTTP/3 handshake can be requested for this exact combination. */
+    val canUseForeignHandshake: Boolean
+        get() = mode.usesMasque && transport == Transport.HTTP3_QUIC && ip != IpVersion.IPV6
+
+    /** Whether `--handshake-via` will actually be handed to the core for this session. */
+    val foreignHandshakeActive: Boolean
+        get() = canUseForeignHandshake && handshakeVia != null
+
     /**
      * Returns an error message, or null when the combination is valid.
      *
@@ -150,11 +318,33 @@ data class VpnSettings(
      * MASQUE-based mode, and keeping the user's choice while they briefly select WireGuard means
      * switching back does not silently reset HTTP/2 to HTTP/3.
      */
-    fun validate(): String? = when {
+    fun validate(): String? {
         // Psiphon only serves a fixed set of exits; asking for another one loops forever.
-        mode.hasSelectableCountry && psiphonRegion != null && !PsiphonCountries.supports(psiphonRegion) ->
-            "Psiphon has no exit in ${psiphonRegion.uppercase()}"
-        else -> null
+        if (mode.hasSelectableCountry && psiphonRegion != null &&
+            !PsiphonCountries.supports(psiphonRegion)
+        ) {
+            return "Psiphon has no exit in ${psiphonRegion.uppercase()}"
+        }
+
+        val via = handshakeVia
+        if (via != null) {
+            if (!PsiphonCountries.supports(via)) {
+                return "The foreign handshake has no exit in ${via.uppercase()}"
+            }
+            if (!mode.usesMasque) {
+                return "The foreign handshake needs a MASQUE-based mode"
+            }
+            if (transport != Transport.HTTP3_QUIC) {
+                return "The foreign handshake needs HTTP/3"
+            }
+            if (ip == IpVersion.IPV6) {
+                return "The foreign handshake needs IPv4"
+            }
+        }
+
+        MasqueSni.problem(masqueSni)?.let { return it }
+        zeroTrust.validate()?.let { return it }
+        return null
     }
 }
 

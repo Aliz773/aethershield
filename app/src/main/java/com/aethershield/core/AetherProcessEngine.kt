@@ -108,6 +108,8 @@ class AetherProcessEngine(private val context: Context) : TunnelEngine {
                 .directory(context.filesDir)
                 .redirectErrorStream(true)
             builder.environment()["HOME"] = context.filesDir.absolutePath
+            // Zero Trust tokens never appear in argv; the CLI reads them from here.
+            builder.environment().putAll(AetherArgs.environment(settings))
 
             val p = try {
                 builder.start()
@@ -118,8 +120,13 @@ class AetherProcessEngine(private val context: Context) : TunnelEngine {
             endpoint = target
             pumpLogs(p, ++generation)
 
-            // Bootstrapping tor is measured in minutes on a filtered network, not seconds.
-            val timeout = if (settings.mode.slowStart) TOR_TIMEOUT_MS else START_TIMEOUT_MS
+            // Bootstrapping tor -- or the Psiphon helper a foreign handshake needs -- is
+            // measured in minutes on a filtered network, not seconds.
+            val timeout = if (settings.mode.slowStart || settings.foreignHandshakeActive) {
+                TOR_TIMEOUT_MS
+            } else {
+                START_TIMEOUT_MS
+            }
             try {
                 awaitReady(p, target, timeout)
                 return@withContext target
@@ -139,7 +146,9 @@ class AetherProcessEngine(private val context: Context) : TunnelEngine {
      * from this particular build.
      */
     private fun resolvePsiphon(settings: VpnSettings): String? {
-        if (!settings.mode.needsPsiphonBinary) return null
+        // A regional --handshake-via starts Psiphon for the handshake even in a plain MASQUE
+        // mode, and the core's own search path does not include Android's lib directory.
+        if (!settings.mode.needsPsiphonBinary && !settings.foreignHandshakeActive) return null
         val binary = File(context.applicationInfo.nativeLibraryDir, PSIPHON_BINARY)
         if (!binary.exists()) {
             throw EngineUnavailableException(

@@ -40,14 +40,35 @@ object AetherArgs {
         if (mode.isTunnel) {
             if (mode.usesMasque) {
                 add(if (settings.transport == Transport.HTTP2_TCP) "--h2" else "--h3")
+                // `--masque-sni` is accepted by both carriers; an invalid list never reaches
+                // the core because VpnSettings.validate() stops the connect first.
+                if (MasqueSni.problem(settings.masqueSni) == null) {
+                    MasqueSni.normalize(settings.masqueSni)
+                        ?.let { addAll(listOf("--masque-sni", it)) }
+                }
+                // The hand-off is an HTTP/3 trick and the core refuses it with --h2 or -6.
+                if (settings.canUseForeignHandshake) {
+                    settings.handshakeVia
+                        ?.takeIf { PsiphonCountries.supports(it) }
+                        ?.let { addAll(listOf("--handshake-via", it.uppercase())) }
+                }
             }
             add(settings.scan.cliFlag)
             add(settings.ip.flag)
             settings.noize.cliValue?.let { addAll(listOf("--noize", it)) }
             add("--quick-reconnect")
+
+            // Only gool dials its WireGuard hop through a public NAT64; a selected country is
+            // what puts the exit there. With AUTO and a foreign handshake the core dials
+            // directly; naming a country still wins, as it does on the core's own CLI.
+            if (mode.isGool) {
+                settings.nat64.cliValue?.let { addAll(listOf("--nat64", it)) }
+            }
         }
 
-        if (mode.needsPsiphonBinary && psiphonBinary != null) {
+        // A foreign handshake starts Psiphon internally even when the selected mode is not a
+        // Psiphon layer, so the binary has to be named in both cases.
+        if ((mode.needsPsiphonBinary || settings.foreignHandshakeActive) && psiphonBinary != null) {
             addAll(listOf("--psiphon-bin", psiphonBinary))
         }
         nativeLibDir?.let { addAll(listOf("--native-lib-dir", it)) }
@@ -58,6 +79,37 @@ object AetherArgs {
                 addAll(listOf("--psiphon-region", it.uppercase()))
             }
         }
+        // tor-only never enrols a WARP identity, and naming a team there would only make the
+        // core explain why. The team is kept in settings for when a tunnel mode comes back.
+        if (mode.isTunnel) {
+            settings.zeroTrust.normalizedTeam?.let { team ->
+                addAll(listOf("--team", team))
+                if (settings.zeroTrust.gateway) add("--gateway")
+            }
+        }
         addAll(listOf("--log-level", "info"))
+    }
+
+    /**
+     * Secrets are handed over in the child's environment, not argv: `/proc/<pid>/cmdline` is
+     * far more widely readable than `environ`, and a process list must never show a token.
+     */
+    fun environment(settings: VpnSettings): Map<String, String> {
+        val trust = settings.zeroTrust
+        if (!trust.enabled || !settings.mode.isTunnel) return emptyMap()
+        return buildMap {
+            when (trust.auth) {
+                ZeroTrustAuth.SERVICE_TOKEN -> {
+                    trust.clientId?.trim()?.takeIf { it.isNotEmpty() }
+                        ?.let { put("AETHER_ACCESS_CLIENT_ID", it) }
+                    trust.clientSecret?.trim()?.takeIf { it.isNotEmpty() }
+                        ?.let { put("AETHER_ACCESS_CLIENT_SECRET", it) }
+                }
+                ZeroTrustAuth.ACCESS_TOKEN ->
+                    trust.accessToken?.trim()?.takeIf { it.isNotEmpty() }
+                        ?.let { put("AETHER_ACCESS_TOKEN", it) }
+                ZeroTrustAuth.NONE -> Unit
+            }
+        }
     }
 }

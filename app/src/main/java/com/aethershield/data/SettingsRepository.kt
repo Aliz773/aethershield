@@ -9,12 +9,17 @@ import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.aethershield.core.FirstInstallDefaults
 import com.aethershield.core.IpVersion
+import com.aethershield.core.MasqueSni
+import com.aethershield.core.Nat64Setting
 import com.aethershield.core.NoizeProfile
+import com.aethershield.core.PsiphonCountries
 import com.aethershield.core.ScanMode
 import com.aethershield.core.ThemeMode
 import com.aethershield.core.Transport
 import com.aethershield.core.TunnelMode
 import com.aethershield.core.VpnSettings
+import com.aethershield.core.ZeroTrustAuth
+import com.aethershield.core.ZeroTrustSettings
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import java.io.File
@@ -28,6 +33,15 @@ class SettingsRepository(private val context: Context) {
     private val noizeKey = stringPreferencesKey("noize")
     private val ipKey = stringPreferencesKey("ip")
     private val regionKey = stringPreferencesKey("psiphon_region")
+    private val handshakeViaKey = stringPreferencesKey("handshake_via")
+    private val nat64Key = stringPreferencesKey("nat64")
+    private val masqueSniKey = stringPreferencesKey("masque_sni")
+    private val zeroTrustTeamKey = stringPreferencesKey("zerotrust_team")
+    private val zeroTrustAuthKey = stringPreferencesKey("zerotrust_auth")
+    private val zeroTrustClientIdKey = stringPreferencesKey("zerotrust_client_id")
+    private val zeroTrustClientSecretKey = stringPreferencesKey("zerotrust_client_secret")
+    private val zeroTrustAccessTokenKey = stringPreferencesKey("zerotrust_access_token")
+    private val zeroTrustGatewayKey = booleanPreferencesKey("zerotrust_gateway")
     private val themeKey = stringPreferencesKey("theme")
     private val sharingPasswordKey = booleanPreferencesKey("sharing_password")
     private val bypassPackagesKey = stringSetPreferencesKey("bypass_packages")
@@ -74,6 +88,20 @@ class SettingsRepository(private val context: Context) {
             ip = p[ipKey].toEnumOr(defaults.ip),
             psiphonRegion = p[regionKey]?.takeIf { it.length == 2 }?.uppercase()
                 ?: defaults.psiphonRegion,
+            handshakeVia = p[handshakeViaKey]
+                ?.takeIf { PsiphonCountries.supports(it) }
+                ?.uppercase()
+                ?: defaults.handshakeVia,
+            nat64 = p[nat64Key].toEnumOr(defaults.nat64),
+            masqueSni = p[masqueSniKey] ?: defaults.masqueSni,
+            zeroTrust = ZeroTrustSettings(
+                team = p[zeroTrustTeamKey] ?: defaults.zeroTrust.team,
+                auth = p[zeroTrustAuthKey].toEnumOr(defaults.zeroTrust.auth),
+                clientId = p[zeroTrustClientIdKey] ?: defaults.zeroTrust.clientId,
+                clientSecret = p[zeroTrustClientSecretKey] ?: defaults.zeroTrust.clientSecret,
+                accessToken = p[zeroTrustAccessTokenKey] ?: defaults.zeroTrust.accessToken,
+                gateway = p[zeroTrustGatewayKey] ?: defaults.zeroTrust.gateway,
+            ),
         )
     }
 
@@ -124,6 +152,78 @@ class SettingsRepository(private val context: Context) {
     suspend fun setPsiphonRegion(region: String?) {
         context.dataStore.edit {
             if (region == null) it.remove(regionKey) else it[regionKey] = region.uppercase()
+        }
+    }
+
+    /** Null turns the foreign HTTP/3 handshake off. */
+    suspend fun setHandshakeVia(country: String?) {
+        context.dataStore.edit {
+            if (country == null) {
+                it.remove(handshakeViaKey)
+            } else {
+                it[handshakeViaKey] = country.uppercase()
+            }
+        }
+    }
+
+    suspend fun setNat64(value: Nat64Setting) {
+        context.dataStore.edit { it[nat64Key] = value.name }
+    }
+
+    /** Blank or "auto" removes the override and restores the core's rotating names. */
+    suspend fun setMasqueSni(value: String?) {
+        val normalized = MasqueSni.normalize(value)
+        context.dataStore.edit {
+            if (normalized == null) it.remove(masqueSniKey) else it[masqueSniKey] = normalized
+        }
+    }
+
+    /**
+     * Writes the team configuration in one transaction, so a failure cannot leave a team with
+     * half of its credentials. Secrets live in app-private DataStore; they are never put in
+     * argv or logs, and Android backup is disabled for the whole app.
+     */
+    suspend fun setZeroTrust(value: ZeroTrustSettings) {
+        val team = value.normalizedTeam
+        val enabled = team != null
+        context.dataStore.edit {
+            if (!enabled) {
+                it.remove(zeroTrustTeamKey)
+                it.remove(zeroTrustAuthKey)
+                it.remove(zeroTrustClientIdKey)
+                it.remove(zeroTrustClientSecretKey)
+                it.remove(zeroTrustAccessTokenKey)
+                it.remove(zeroTrustGatewayKey)
+            } else {
+                it[zeroTrustTeamKey] = team
+                it[zeroTrustAuthKey] = value.auth.name
+                // Keep only the secret the chosen sign-in actually uses: a token left over
+                // from a previous method must not stay on disk unread.
+                when (value.auth) {
+                    ZeroTrustAuth.SERVICE_TOKEN -> {
+                        value.clientId?.trim()?.takeIf(String::isNotEmpty)?.let { v ->
+                            it[zeroTrustClientIdKey] = v
+                        } ?: it.remove(zeroTrustClientIdKey)
+                        value.clientSecret?.trim()?.takeIf(String::isNotEmpty)?.let { v ->
+                            it[zeroTrustClientSecretKey] = v
+                        } ?: it.remove(zeroTrustClientSecretKey)
+                        it.remove(zeroTrustAccessTokenKey)
+                    }
+                    ZeroTrustAuth.ACCESS_TOKEN -> {
+                        value.accessToken?.trim()?.takeIf(String::isNotEmpty)?.let { v ->
+                            it[zeroTrustAccessTokenKey] = v
+                        } ?: it.remove(zeroTrustAccessTokenKey)
+                        it.remove(zeroTrustClientIdKey)
+                        it.remove(zeroTrustClientSecretKey)
+                    }
+                    ZeroTrustAuth.NONE -> {
+                        it.remove(zeroTrustClientIdKey)
+                        it.remove(zeroTrustClientSecretKey)
+                        it.remove(zeroTrustAccessTokenKey)
+                    }
+                }
+                it[zeroTrustGatewayKey] = value.gateway
+            }
         }
     }
 

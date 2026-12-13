@@ -89,7 +89,7 @@
     <string name="settings_connection">اتصال</string>
     <string name="settings_more">بیشتر</string>
     <string name="settings_diagnostics">عیب‌یابی</string>
-    <string name="settings_version_footer">آئترشیلد · هستهٔ ۲.۴.۰</string>
+    <string name="settings_version_footer">آئترشیلد · هستهٔ ۲.۵.۰</string>
     <string name="logs_hint">خروجی زندهٔ هستهٔ VPN</string>
     <string name="logs_copy">کپی</string>
     <string name="logs_search">جستجو</string>
@@ -182,4 +182,36 @@
         <item quantity="other">%1$d انتخاب‌شده</item>
     </plurals>
     <string name="bypass_clear">پاک کردن</string>
+    <string name="settings_foreign_handshake">هندشیک خارجی (HTTP/3)</string>
+    <string name="settings_foreign_handshake_off">خاموش — هندشیک از همین اتصال</string>
+    <string name="settings_foreign_handshake_desc">هندشیک از %1$s، سپس ترافیک مستقیم می‌رود</string>
+    <string name="settings_foreign_handshake_needs_h3">فقط با HTTP/3 در دسترس است</string>
+    <string name="settings_foreign_handshake_needs_v4">فقط با IPv4 در دسترس است</string>
+    <string name="settings_foreign_handshake_pick_mode">برای فعال‌کردن، MASQUE، gool یا MIM را انتخاب کن</string>
+    <string name="settings_foreign_handshake_saved_needs_h3">%1$s — غیرفعال: نیاز به HTTP/3</string>
+    <string name="settings_foreign_handshake_saved_needs_v4">%1$s — غیرفعال: نیاز به IPv4</string>
+    <string name="settings_foreign_handshake_saved_needs_mode">%1$s — غیرفعال: نیاز به حالت مبتنی بر MASQUE</string>
+    <string name="settings_nat64">کشور خروجی gool</string>
+    <string name="nat64_auto">خودکار — NL، GB، FI یا US</string>
+    <string name="settings_masque_sni">نام سرور MASQUE (SNI)</string>
+    <string name="settings_masque_sni_auto">خودکار (چرخش هسته)</string>
+    <string name="settings_masque_sni_hint">یک نام دامنه یا فهرستی جداشده با ویرگول. خالی بگذار تا هسته خودش نام‌ها را عوض کند. فقط نام TLS عوض می‌شود؛ میزبان HTTP همان cloudflareaccess.com می‌ماند.</string>
+    <string name="settings_zero_trust">Zero Trust</string>
+    <string name="settings_zero_trust_off">خاموش — WARP شخصی</string>
+    <string name="settings_zero_trust_team">تیم %1$s</string>
+    <string name="zero_trust_title">Cloudflare Zero Trust</string>
+    <string name="zero_trust_team">نام تیم</string>
+    <string name="zero_trust_team_hint">مثلاً acme یا acme.cloudflareaccess.com</string>
+    <string name="zero_trust_auth">روش ورود</string>
+    <string name="zero_trust_auth_none">خاموش</string>
+    <string name="zero_trust_auth_service">توکن سرویس</string>
+    <string name="zero_trust_auth_token">توکن ثبت‌نام</string>
+    <string name="zero_trust_client_id">شناسهٔ کلاینت</string>
+    <string name="zero_trust_client_secret">رمز کلاینت</string>
+    <string name="zero_trust_access_token">توکن دسترسی (JWT)</string>
+    <string name="zero_trust_gateway">استفاده از Gateway سازمان</string>
+    <string name="zero_trust_gateway_hint">HTTP و HTTPS را از پروکسی Gateway تیم می‌فرستد تا فیلترینگ و لاگ آن اعمال شود. یک هاپ داخل تونل اضافه می‌کند و مرور را ثبت می‌کند؛ مگر این‌که مدیر شبکه لازم بداند، خاموش بماند.</string>
+    <string name="zero_trust_save">ذخیره</string>
+    <string name="zero_trust_privacy">رمزها فقط در حافظهٔ خصوصی همین اپ می‌مانند و از طریق محیط به هسته داده می‌شوند، نه خط فرمان. در حالت تیم، گواهی دروازهٔ MASQUE با پین‌های آئتر بررسی می‌شود. کد یک‌بارمصرف ایمیلی اینجا پشتیبانی نمی‌شود چون هسته کد را از ترمینال می‌پرسد؛ از توکن سرویس یا توکن ثبت‌نام استفاده کن.</string>
+    <string name="sni_save">ذخیره</string>
 </resources>

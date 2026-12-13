@@ -215,6 +215,13 @@ class ConnectionManager(
     }
 
     private suspend fun runSession(settings: VpnSettings, host: TunnelHost) {
+        // Validate the choice as the user made it first: a Smart session that carries a
+        // foreign handshake -- or any other option that needs a concrete protocol -- must be
+        // rejected here rather than after Smart happens to resolve into MASQUE.
+        settings.validate()?.let { problem ->
+            fail(host, problem)
+            return
+        }
         // "Smart" has no flags of its own; validate the mode it would actually start with.
         val firstMode =
             if (settings.mode == TunnelMode.SMART) SmartPlan.modeFor(0) else settings.mode

@@ -189,4 +189,149 @@ class AetherArgsTest {
     fun smartMustBeResolvedBeforeBuildingArgs() {
         AetherArgs.build(VpnSettings(mode = TunnelMode.SMART), 19_000)
     }
+
+    @Test
+    fun aForeignHandshakeNamesItsCountryAndThePsiphonHelper() {
+        val a = args(
+            VpnSettings(
+                mode = TunnelMode.MASQUE,
+                transport = Transport.HTTP3_QUIC,
+                handshakeVia = "de",
+            ),
+            psiphon = "/data/app/libpsiphon-tunnel-core.so",
+        )
+
+        assertEquals("codes are normalised", "DE", a.valueOf("--handshake-via"))
+        assertEquals(
+            "the helper cannot be found on Android without being named",
+            "/data/app/libpsiphon-tunnel-core.so",
+            a.valueOf("--psiphon-bin"),
+        )
+    }
+
+    @Test
+    fun aForeignHandshakeIsNeverPassedWhereTheCoreRefusesIt() {
+        val h2 = args(VpnSettings(transport = Transport.HTTP2_TCP, handshakeVia = "DE"))
+        val v6 = args(VpnSettings(ip = IpVersion.IPV6, handshakeVia = "DE"))
+        val wg = args(VpnSettings(mode = TunnelMode.WIREGUARD, handshakeVia = "DE"))
+
+        assertFalse("HTTP/2 cannot hand a QUIC connection over", h2.contains("--handshake-via"))
+        assertFalse("the handoff needs IPv4 gateways", v6.contains("--handshake-via"))
+        assertFalse("WireGuard has no HTTP/3 hop", wg.contains("--handshake-via"))
+    }
+
+    @Test
+    fun aGoolCountryBecomesTheNat64Flag() {
+        val a = args(VpnSettings(mode = TunnelMode.GOOL, nat64 = Nat64Setting.BRITAIN))
+
+        assertEquals("GB", a.valueOf("--nat64"))
+    }
+
+    @Test
+    fun nat64IsOnlySentForGool() {
+        val masque = args(VpnSettings(mode = TunnelMode.MASQUE, nat64 = Nat64Setting.FINLAND))
+        val classic = args(VpnSettings(mode = TunnelMode.GOOL_CLASSIC, nat64 = Nat64Setting.UNITED_STATES))
+
+        assertFalse("only gool dials through a NAT64", masque.contains("--nat64"))
+        assertFalse("the classic gool has no NAT64 hop", classic.contains("--nat64"))
+    }
+
+    @Test
+    fun anExplicitGoolCountryCoexistsWithAForeignHandshake() {
+        val a = args(
+            VpnSettings(
+                mode = TunnelMode.GOOL,
+                nat64 = Nat64Setting.NETHERLANDS,
+                handshakeVia = "DE",
+            )
+        )
+
+        assertEquals("the outer hop is handed over from Germany", "DE", a.valueOf("--handshake-via"))
+        assertEquals("the inner hop still leaves through the Dutch NAT64", "NL", a.valueOf("--nat64"))
+    }
+
+    @Test
+    fun masqueSniIsNormalisedAndOnlySentForMasqueModes() {
+        val masque = args(
+            VpnSettings(masqueSni = " WWW.Cloudflare.com, consumer-masque.cloudflareclient.com. ")
+        )
+        val wireguard = args(
+            VpnSettings(mode = TunnelMode.WIREGUARD, masqueSni = "www.cloudflare.com")
+        )
+
+        assertEquals(
+            "www.cloudflare.com,consumer-masque.cloudflareclient.com",
+            masque.valueOf("--masque-sni"),
+        )
+        assertFalse("WireGuard has no MASQUE ClientHello", wireguard.contains("--masque-sni"))
+    }
+
+    @Test
+    fun anInvalidSniListIsNeverHandedToTheCore() {
+        val a = args(VpnSettings(masqueSni = "www.cloudflare.com, "))
+
+        assertFalse(a.contains("--masque-sni"))
+    }
+
+    @Test
+    fun zeroTrustKeepsSecretsOutOfArgvAndPutsThemInTheEnvironment() {
+        val settings = VpnSettings(
+            zeroTrust = ZeroTrustSettings(
+                team = "https://Acme.cloudflareaccess.com/warp",
+                auth = ZeroTrustAuth.SERVICE_TOKEN,
+                clientId = "client-id",
+                clientSecret = "client-secret",
+                gateway = true,
+            )
+        )
+        val a = args(settings)
+        val env = AetherArgs.environment(settings)
+
+        assertEquals("acme", a.valueOf("--team"))
+        assertTrue(a.contains("--gateway"))
+        assertFalse("a token must never be visible in the process list", a.contains("client-secret"))
+        assertEquals("client-id", env["AETHER_ACCESS_CLIENT_ID"])
+        assertEquals("client-secret", env["AETHER_ACCESS_CLIENT_SECRET"])
+    }
+
+    @Test
+    fun anEnrolmentTokenAlsoGoesThroughTheEnvironment() {
+        val token = "eyJhbGciOiJSUzI1NiJ9.eyJleHAiOjk5OTk5OTk5OTl9.c2lnbmF0dXJlLXZhbHVl"
+        val settings = VpnSettings(
+            zeroTrust = ZeroTrustSettings(
+                team = "acme",
+                auth = ZeroTrustAuth.ACCESS_TOKEN,
+                accessToken = token,
+            )
+        )
+
+        assertFalse(args(settings).contains(token))
+        assertEquals(token, AetherArgs.environment(settings)["AETHER_ACCESS_TOKEN"])
+    }
+
+    @Test
+    fun zeroTrustOffAddsNoFlagsAndNoEnvironment() {
+        val a = args(VpnSettings())
+        val env = AetherArgs.environment(VpnSettings())
+
+        assertFalse(a.contains("--team"))
+        assertFalse(a.contains("--gateway"))
+        assertTrue(env.isEmpty())
+    }
+
+    @Test
+    fun torOnlyDoesNotCarryATeamOrItsSecrets() {
+        val settings = VpnSettings(
+            mode = TunnelMode.TOR_ONLY,
+            zeroTrust = ZeroTrustSettings(
+                team = "acme",
+                auth = ZeroTrustAuth.SERVICE_TOKEN,
+                clientId = "client-id",
+                clientSecret = "client-secret",
+            ),
+        )
+
+        assertFalse(args(settings).contains("--team"))
+        assertTrue(AetherArgs.environment(settings).isEmpty())
+    }
 }

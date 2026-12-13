@@ -182,4 +182,36 @@
         <item quantity="other">%1$d selected</item>
     </plurals>
     <string name="bypass_clear">Clear</string>
+    <string name="settings_foreign_handshake">Foreign handshake (HTTP/3)</string>
+    <string name="settings_foreign_handshake_off">Off — handshake from this connection</string>
+    <string name="settings_foreign_handshake_desc">Handshake via %1$s, then traffic goes direct</string>
+    <string name="settings_foreign_handshake_needs_h3">Available only with HTTP/3</string>
+    <string name="settings_foreign_handshake_needs_v4">Available only with IPv4</string>
+    <string name="settings_foreign_handshake_pick_mode">Choose MASQUE, gool or MIM to turn this on</string>
+    <string name="settings_foreign_handshake_saved_needs_h3">%1$s — inactive: needs HTTP/3</string>
+    <string name="settings_foreign_handshake_saved_needs_v4">%1$s — inactive: needs IPv4</string>
+    <string name="settings_foreign_handshake_saved_needs_mode">%1$s — inactive: needs a MASQUE-based mode</string>
+    <string name="settings_nat64">gool exit country</string>
+    <string name="nat64_auto">Automatic — NL, GB, FI or US</string>
+    <string name="settings_masque_sni">MASQUE server name (SNI)</string>
+    <string name="settings_masque_sni_auto">Automatic (core rotation)</string>
+    <string name="settings_masque_sni_hint">One domain name or a comma-separated list. Leave empty for the core\'s automatic rotation. Only the TLS name changes; the HTTP host stays cloudflareaccess.com.</string>
+    <string name="settings_zero_trust">Zero Trust</string>
+    <string name="settings_zero_trust_off">Off — personal WARP</string>
+    <string name="settings_zero_trust_team">Team %1$s</string>
+    <string name="zero_trust_title">Cloudflare Zero Trust</string>
+    <string name="zero_trust_team">Team name</string>
+    <string name="zero_trust_team_hint">For example acme, or acme.cloudflareaccess.com</string>
+    <string name="zero_trust_auth">Sign-in method</string>
+    <string name="zero_trust_auth_none">Off</string>
+    <string name="zero_trust_auth_service">Service token</string>
+    <string name="zero_trust_auth_token">Enrolment token</string>
+    <string name="zero_trust_client_id">Client ID</string>
+    <string name="zero_trust_client_secret">Client secret</string>
+    <string name="zero_trust_access_token">Access token (JWT)</string>
+    <string name="zero_trust_gateway">Use the organization Gateway</string>
+    <string name="zero_trust_gateway_hint">Sends HTTP and HTTPS through the team\'s Gateway proxy so its filtering and logging apply. This adds a hop inside the tunnel and records browsing; leave it off unless your administrator requires it.</string>
+    <string name="zero_trust_save">Save</string>
+    <string name="zero_trust_privacy">Secrets stay in this app\'s private storage and are passed to the core through its environment, never its command line. With a team, the MASQUE gateway certificate is checked against Aether\'s pins. Email one-time codes are not supported here because the core asks for the code on a terminal; use a service token or an enrolment token.</string>
+    <string name="sni_save">Save</string>
 </resources>

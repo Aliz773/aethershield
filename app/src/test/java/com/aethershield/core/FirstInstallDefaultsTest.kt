@@ -1,6 +1,7 @@
 package com.aethershield.core
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Test
 
@@ -21,6 +22,10 @@ class FirstInstallDefaultsTest {
         assertEquals(NoizeProfile.AUTO, d.noize)
         assertEquals(IpVersion.IPV4, d.ip)
         assertNull("Psiphon should choose its own exit", d.psiphonRegion)
+        assertNull("a foreign handshake stays opt-in", d.handshakeVia)
+        assertEquals("gool keeps the core's country rotation", Nat64Setting.AUTO, d.nat64)
+        assertNull("the core's rotating SNI list stays in charge", d.masqueSni)
+        assertFalse("Zero Trust needs a team and credentials", d.zeroTrust.enabled)
     }
 
     @Test
