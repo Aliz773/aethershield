@@ -223,7 +223,6 @@ data class ZeroTrustSettings(
             for (prefix in listOf("https://", "http://")) {
                 if (value.startsWith(prefix)) {
                     value = value.removePrefix(prefix)
-                    break
                 }
             }
             value = value.trimEnd('/')
