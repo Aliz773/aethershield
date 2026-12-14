@@ -51,7 +51,7 @@ jobs:
         run: chmod +x ./gradlew
 
       - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@v5
 
       # This is the release workflow: without a complete signing key there is nothing safe to
       # publish. It fails here instead of producing an unsigned APK that a user might install.

@@ -44,7 +44,7 @@ jobs:
         run: chmod +x ./gradlew
 
       - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@v5
 
       - name: Unit tests
         run: ./gradlew testDebugUnitTest --console=plain
@@ -114,7 +114,7 @@ jobs:
         # Optional metadata. The workflow intentionally keeps a read-only token, so GitHub can
         # reject the submission; that must not fail a build whose tests and APKs already passed.
         continue-on-error: true
-        uses: gradle/actions/dependency-submission@v4
+        uses: gradle/actions/dependency-submission@v5
         with:
           additional-arguments: --no-configuration-cache
 
