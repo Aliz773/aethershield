@@ -201,9 +201,14 @@ APKs are attached to [GitHub Releases](https://github.com/Aliz773/aethershield/r
 
 | Variant | Use |
 |---|---|
-| `AetherShield-v1.5-universal.apk` | works on every supported ABI; pick this if unsure |
-| `AetherShield-v1.5-arm64-v8a.apk` | almost every modern phone |
-| `AetherShield-v1.5-armeabi-v7a.apk` | older 32-bit ARM phones |
+| `AetherShield-v1.5.1-universal.apk` | works on every supported ABI; pick this if unsure |
+| `AetherShield-v1.5.1-arm64-v8a.apk` | almost every modern phone |
+| `AetherShield-v1.5.1-armeabi-v7a.apk` | older 32-bit ARM phones |
+
+> **1.5.1 is a launch-crash hotfix for 1.5.** The 1.5 APKs crash immediately on launch because
+> R8 removed a Room constructor that WorkManager needs before `Application.onCreate`; the
+> in-app updater therefore cannot run. Install 1.5.1 manually over 1.5. A 1.5.1 build installs in
+> place and keeps existing settings.
 
 > **Do not install the older v1.3 assets.** They were published before production signing was
 > enforced and are signed with the debug key. Only releases built by the current workflow
@@ -217,7 +222,7 @@ in that release.
 
 ```bash
 sha256sum -c SHA256SUMS.txt
-apksigner verify --print-certs AetherShield-v1.5-arm64-v8a.apk
+apksigner verify --print-certs AetherShield-v1.5.1-arm64-v8a.apk
 ```
 
 The certificate shown by `apksigner` must match the SHA-256 fingerprint in the release notes.
@@ -251,9 +256,10 @@ export AETHER_KEY_PASSWORD=...
 If none of the four variables is set, `assembleRelease` produces an unsigned APK for local
 inspection. If only some are set, the build fails instead of silently producing a half-configured
 artifact. The release workflow requires all four secrets, verifies the certificate, rejects
-debuggable or unsigned output, runs the 16 KB alignment check and asserts that
-`UpdateCheckWorker.doWork()` survived R8. **Never distribute an APK built without the project
-key.**
+debuggable or unsigned output, runs the 16 KB alignment check, asserts that
+`UpdateCheckWorker.doWork()` survived R8, and requires the no-arg
+`WorkDatabase_Impl()` constructor that WorkManager calls by reflection at startup. **Never
+distribute an APK built without the project key.**
 
 ### Native core integration
 

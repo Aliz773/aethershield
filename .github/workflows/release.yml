@@ -169,6 +169,23 @@ jobs:
               echo "::error::$base lost the GitHub update endpoint during R8"; exit 1
             fi
 
+            # WorkManager creates Room's generated database class by name with
+            # Class.newInstance(), before Application.onCreate runs. R8 can keep the class
+            # while removing its no-arg constructor, which makes every launch crash with
+            # "Failed to create an instance of ...". Require both the name and constructor.
+            if ! grep -aq 'WorkDatabase_Impl' verify/dex/*.dex; then
+              echo "::error::$base lost WorkDatabase_Impl during R8"; exit 1
+            fi
+            if ! "$BT/dexdump" -d verify/dex/classes*.dex 2>/dev/null | awk '
+              /Class descriptor  : .Landroidx\/work\/impl\/WorkDatabase_Impl;/ { inRoom=1; next }
+              /Class descriptor  : / { inRoom=0 }
+              inRoom && /name          : .<init>/ { wantType=1; next }
+              inRoom && wantType && /type          : .\(\)V/ { found=1; wantType=0 }
+              END { exit(found ? 0 : 1) }
+            '; then
+              echo "::error::$base lost the WorkDatabase_Impl() constructor during R8"; exit 1
+            fi
+
             # No x86_64 (or any other) native library may sneak back into a published APK.
             bad_abis="$(unzip -Z1 "$apk" | sed -n 's#^lib/\([^/]*\)/.*#\1#p' | sort -u \
               | grep -vE '^(arm64-v8a|armeabi-v7a)$' || true)"

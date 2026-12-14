@@ -7,6 +7,16 @@
     native <methods>;
 }
 
+# WorkManager instantiates its Room database before Application.onCreate, through the
+# androidx.startup provider. Room finds the generated `_Impl` class by name and creates it
+# with Class.newInstance(); R8 9.4 removed that constructor while keeping the class name, so
+# every minified build crashed on launch with "Failed to create an instance of class
+# androidx.work.impl.WorkDatabase.canonicalName". Room's own consumer rule only keeps the
+# class; keep its no-arg constructor explicitly.
+-keep class * extends androidx.room.RoomDatabase {
+    <init>();
+}
+
 # WorkManager instantiates workers by their class name at runtime, so R8 cannot see the
 # call path and would otherwise strip doWork() from the release build.
 -keep class com.aethershield.update.UpdateCheckWorker { *; }
